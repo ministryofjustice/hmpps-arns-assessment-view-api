@@ -66,3 +66,9 @@ kover {
     }
   }
 }
+
+// Project-specific OWASP suppressions, applied alongside the plugin-generated
+// dps-gradle-spring-boot-suppressions.xml (which is regenerated on every build).
+dependencyCheck {
+  suppressionFiles.add("$projectDir/owasp-suppressions.xml")
+}
