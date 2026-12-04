@@ -94,6 +94,13 @@ spring:
             client-secret: ${API_CLIENT_SECRET}
             authorization-grant-type: client_credentials
 
+# springdoc bundles its own swagger-ui version (see build.gradle.kts), but we override the
+# webjar to a newer release to fix CVE-2026-116802 in the bundled DOMPurify. Tell springdoc
+# the actual version so it resolves static resources from the right webjar path.
+springdoc:
+  swagger-ui:
+    version: 5.36.0
+
 app:
   services:
     hmpps-auth:
