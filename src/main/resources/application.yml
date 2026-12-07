@@ -93,6 +93,11 @@ spring:
             client-id: ${API_CLIENT_ID}
             client-secret: ${API_CLIENT_SECRET}
             authorization-grant-type: client_credentials
+          aap-ui:
+            provider: hmpps-auth
+            client-id: ${API_CLIENT_ID}
+            client-secret: ${API_CLIENT_SECRET}
+            authorization-grant-type: client_credentials
 
 # springdoc bundles its own swagger-ui version (see build.gradle.kts), but we override the
 # webjar to a newer release to fix CVE-2026-116802 in the bundled DOMPurify. Tell springdoc
@@ -109,6 +114,8 @@ app:
       base-url: ${COORDINATOR_API_BASE_URL}
     aap-api:
       base-url: ${AAP_API_BASE_URL}
+    aap-ui:
+      base-url: ${AAP_UI_BASE_URL}
   coordinator-event-listener:
     enabled: ${COORDINATOR_EVENT_LISTENER_ENABLED:false}
   sync:
