@@ -11,6 +11,7 @@ data class AppProperties(
     val hmppsAuth: Endpoint,
     val coordinatorApi: Endpoint,
     val aapApi: Endpoint,
+    val aapUi: Endpoint,
   ) {
     data class Endpoint(val baseUrl: String)
   }
