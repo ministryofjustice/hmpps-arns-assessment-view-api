@@ -8,6 +8,10 @@ management.endpoint:
 hmpps-auth:
   url: "http://localhost:8090/auth"
 
+# AapUiMockServer's port. Set here rather than with @TestPropertySource so its tests share the
+# IntegrationTestBase context instead of starting another.
+app.services.aap-ui.base-url: "http://localhost:8093"
+
 spring:
   datasource:
     hikari:

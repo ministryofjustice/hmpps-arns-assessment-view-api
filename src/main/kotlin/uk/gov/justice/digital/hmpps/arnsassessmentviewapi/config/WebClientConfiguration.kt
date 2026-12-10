@@ -29,4 +29,10 @@ class WebClientConfiguration(
     authorizedClientManager: OAuth2AuthorizedClientManager,
     builder: WebClient.Builder,
   ): WebClient = builder.authorisedWebClient(authorizedClientManager, registrationId = "aap-api", url = appProperties.services.aapApi.baseUrl, timeout)
+
+  @Bean
+  fun aapUiWebClient(
+    authorizedClientManager: OAuth2AuthorizedClientManager,
+    builder: WebClient.Builder,
+  ): WebClient = builder.authorisedWebClient(authorizedClientManager, registrationId = "aap-ui", url = appProperties.services.aapUi.baseUrl, timeout)
 }
