@@ -4,6 +4,7 @@ import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.EnumSource
 import org.junit.jupiter.params.provider.ValueSource
 import org.mockito.kotlin.any
 import org.mockito.kotlin.eq
@@ -27,7 +28,9 @@ import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.messaging.EventType
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.messaging.OasysEvent
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.messaging.VersionPayload
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.repository.SentencePlanRepository
+import java.time.Instant
 import java.time.LocalDateTime
+import java.time.ZoneOffset
 import java.util.Optional
 import java.util.UUID
 
@@ -120,6 +123,31 @@ class SnapshotIngestServiceTest {
     if (existing != null) verify(sentencePlanRepository).saveAndFlush(existing)
     verify(sentencePlanRepository).save(mapped)
     verifyNoMoreInteractions(sentencePlanRepository)
+  }
+
+  @ParameterizedTest
+  @EnumSource(value = OasysEvent::class, names = ["AWAITING_DOUBLE_COUNTERSIGN", "COUNTERSIGNED", "DOUBLE_COUNTERSIGNED", "REJECTED"])
+  fun `countersign outcomes query the original version timestamp`(outcome: OasysEvent) {
+    val event = versionEvent()
+    val payload = (event.message as VersionPayload).copy(oasysEvent = outcome)
+    val versionTime = LocalDateTime.ofInstant(Instant.ofEpochMilli(payload.version), ZoneOffset.UTC)
+    val source = assessment(event.entityUuid)
+    val authorship = emptyMap<UUID, ItemAuthorship>()
+    val mapped = snapshot(event)
+    whenever(sentencePlanRepository.findByIdAndVersion(event.entityUuid, payload.version)).thenReturn(Optional.empty())
+    whenever(aapApiClient.queryAt(event.entityUuid, versionTime)).thenReturn(source)
+    whenever(timelineAuthorshipFetcher.fetchIfNeeded(source)).thenReturn(authorship)
+    whenever(mapper.toEntity(source, payload, null, authorship)).thenReturn(mapped)
+    whenever(transactionTemplate.execute<Any?>(any())).thenAnswer { invocation ->
+      @Suppress("UNCHECKED_CAST")
+      (invocation.arguments[0] as TransactionCallback<Any?>).doInTransaction(mock<TransactionStatus>())
+    }
+
+    service.ingestVersion(event, payload)
+
+    verify(aapApiClient).queryAt(event.entityUuid, versionTime)
+    verify(mapper).toEntity(source, payload, null, authorship)
+    verify(sentencePlanRepository).save(mapped)
   }
 
   @Test

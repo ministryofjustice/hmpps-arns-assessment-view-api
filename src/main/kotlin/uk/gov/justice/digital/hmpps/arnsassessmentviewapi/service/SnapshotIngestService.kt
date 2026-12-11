@@ -6,8 +6,12 @@ import org.springframework.transaction.support.TransactionTemplate
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.client.AapApiClient
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.messaging.CoordinatorEvent
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.messaging.DeleteFlagUpdatePayload
+import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.messaging.OasysEvent
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.messaging.VersionPayload
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.repository.SentencePlanRepository
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.ZoneOffset
 
 @Service
 class SnapshotIngestService(
@@ -50,8 +54,16 @@ class SnapshotIngestService(
       return
     }
 
-    val assessment = aapApiClient.queryAt(envelope.entityUuid, payload.incrementedAt) ?: run {
-      log.warn("AAP returned no assessment for {} @ {}; skipping", envelope.entityUuid, payload.incrementedAt)
+    val contentAsOf = when (payload.oasysEvent) {
+      OasysEvent.AWAITING_DOUBLE_COUNTERSIGN,
+      OasysEvent.COUNTERSIGNED,
+      OasysEvent.DOUBLE_COUNTERSIGNED,
+      OasysEvent.REJECTED,
+      -> LocalDateTime.ofInstant(Instant.ofEpochMilli(payload.version), ZoneOffset.UTC)
+      else -> payload.incrementedAt
+    }
+    val assessment = aapApiClient.queryAt(envelope.entityUuid, contentAsOf) ?: run {
+      log.warn("AAP returned no assessment for {} @ {}; skipping", envelope.entityUuid, contentAsOf)
       return
     }
 

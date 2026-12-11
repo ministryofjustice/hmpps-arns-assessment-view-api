@@ -136,7 +136,8 @@ class SentencePlanMapper {
     val createdAt = item.createdAt.toInstant()
     val agreementAuthorship = authorship[item.uuid] ?: error("No timeline authorship found for agreement ${item.uuid}")
     val agreement = PlanAgreementEntity(
-      id = item.uuid,
+      id = snapshotItemId(plan.snapshotId, item.uuid),
+      sourceItemId = item.uuid,
       sentencePlan = plan,
       status = status,
       statusDate = item.properties.asString("status_date")?.toInstantOrNull(),
@@ -198,7 +199,8 @@ class SentencePlanMapper {
 
     val goalAuthorship = authorship[item.uuid] ?: error("No timeline authorship found for goal ${item.uuid}")
     val goal = GoalEntity(
-      id = item.uuid,
+      id = snapshotItemId(plan.snapshotId, item.uuid),
+      sourceItemId = item.uuid,
       sentencePlan = plan,
       titleLength = title.length,
       titleHash = sha256Hex(title),
@@ -263,7 +265,8 @@ class SentencePlanMapper {
     }
     val stepAuthorship = authorship[item.uuid] ?: error("No timeline authorship found for step ${item.uuid}")
     return StepEntity(
-      id = item.uuid,
+      id = snapshotItemId(goal.id, item.uuid),
+      sourceItemId = item.uuid,
       goal = goal,
       descriptionLength = description.length,
       descriptionHash = sha256Hex(description),
@@ -300,7 +303,8 @@ class SentencePlanMapper {
     }
     val noteAuthorship = authorship[item.uuid] ?: error("No timeline authorship found for goal note ${item.uuid}")
     return FreeTextEntity(
-      id = item.uuid,
+      id = snapshotItemId(goal.id, item.uuid),
+      sourceItemId = item.uuid,
       type = FreeTextType.GOAL_NOTE,
       textLength = text.length,
       textHash = sha256Hex(text),
@@ -317,5 +321,8 @@ class SentencePlanMapper {
 
   private companion object {
     private val log = LoggerFactory.getLogger(SentencePlanMapper::class.java)
+
+    // Keep an item's row ID stable within a snapshot without sharing it across snapshots.
+    private fun snapshotItemId(parentId: UUID, itemId: UUID): UUID = UUID.nameUUIDFromBytes("$parentId:$itemId".toByteArray())
   }
 }

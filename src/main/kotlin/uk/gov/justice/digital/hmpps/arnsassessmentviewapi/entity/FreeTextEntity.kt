@@ -18,6 +18,9 @@ class FreeTextEntity(
   @Id
   val id: UUID,
 
+  @Column(name = "source_item_id")
+  val sourceItemId: UUID? = null,
+
   @Enumerated(EnumType.STRING)
   @Column(nullable = false)
   val type: FreeTextType,

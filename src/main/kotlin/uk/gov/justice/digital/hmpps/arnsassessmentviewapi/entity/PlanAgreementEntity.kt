@@ -21,6 +21,9 @@ class PlanAgreementEntity(
   @Id
   val id: UUID,
 
+  @Column(name = "source_item_id", nullable = false)
+  val sourceItemId: UUID,
+
   @ManyToOne(fetch = FetchType.LAZY)
   @JoinColumn(name = "sentence_plan_id", nullable = false)
   val sentencePlan: SentencePlanEntity,

@@ -1,6 +1,10 @@
 package uk.gov.justice.digital.hmpps.arnsassessmentviewapi.integration.messaging
 
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.github.tomakehurst.wiremock.client.WireMock.aResponse
+import com.github.tomakehurst.wiremock.client.WireMock.equalTo
+import com.github.tomakehurst.wiremock.client.WireMock.matchingJsonPath
+import com.github.tomakehurst.wiremock.client.WireMock.post
 import com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor
 import com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo
 import org.assertj.core.api.Assertions.assertThat
@@ -13,6 +17,7 @@ import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.test.context.TestPropertySource
 import org.springframework.transaction.support.TransactionTemplate
+import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.entity.SentencePlanEntity
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.integration.IntegrationTestBase
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.integration.wiremock.AapApiExtension
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.integration.wiremock.AapApiExtension.Companion.aapApi
@@ -27,7 +32,9 @@ import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.messaging.VersionPaylo
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.repository.SentencePlanRepository
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.service.SentencePlanSyncService
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.service.SnapshotIngestService
+import java.time.Instant
 import java.time.LocalDateTime
+import java.time.ZoneOffset
 import java.util.UUID
 
 @ExtendWith(AapApiExtension::class, CoordinatorApiExtension::class)
@@ -127,14 +134,14 @@ class SnapshotIngestIntegrationTest : IntegrationTestBase() {
     transactionTemplate.execute {
       val plan = repository.findByIdAndVersion(PLAN_ID, VERSION).orElseThrow()
       assertThat(plan.identifiers.single().value).isEqualTo("X000001")
-      assertThat(plan.goals.single().id).isEqualTo(REWRITE_GOAL_ID)
+      assertThat(plan.goals.single().sourceItemId).isEqualTo(REWRITE_GOAL_ID)
       assertThat(plan.goals.single().createdByUserId).isEqualTo(GOAL_CREATOR)
       assertThat(plan.goals.single().createdByUserName).isEqualTo("Test Creator")
       assertThat(plan.goals.single().createdBySourceUserId).isEqualTo("refreshed.goal.creator")
       assertThat(plan.goals.single().createdByAuthSource).isEqualTo("OASYS")
       assertThat(plan.goals.single().updatedBySourceUserId).isNull()
       assertThat(plan.goals.single().updatedByAuthSource).isNull()
-      assertThat(plan.agreements.single().id).isEqualTo(REWRITE_AGREEMENT_ID)
+      assertThat(plan.agreements.single().sourceItemId).isEqualTo(REWRITE_AGREEMENT_ID)
       assertThat(plan.agreements.single().createdByUserId).isEqualTo(AGREEMENT_CREATOR)
       assertThat(plan.agreements.single().createdByUserName).isEqualTo("Rewrite Agreement Creator")
       assertThat(plan.agreements.single().createdBySourceUserId).isEqualTo("refreshed.agreement.creator")
@@ -143,9 +150,9 @@ class SnapshotIngestIntegrationTest : IntegrationTestBase() {
       assertThat(plan.agreements.single().freeTexts.single().createdByUserName).isEqualTo("Rewrite Agreement Creator")
       assertThat(plan.agreements.single().freeTexts.single().createdBySourceUserId).isEqualTo("refreshed.agreement.creator")
       assertThat(plan.agreements.single().freeTexts.single().createdByAuthSource).isEqualTo("HMPPS_AUTH")
-      assertViewSource("goal_vw", REWRITE_GOAL_ID, "refreshed.goal.creator", "OASYS")
-      assertViewSource("goal_vw", REWRITE_GOAL_ID, null, null, prefix = "updated")
-      assertViewSource("plan_agreement_vw", REWRITE_AGREEMENT_ID, "refreshed.agreement.creator", "HMPPS_AUTH")
+      assertViewSource("goal_vw", plan.goals.single().id, "refreshed.goal.creator", "OASYS")
+      assertViewSource("goal_vw", plan.goals.single().id, null, null, prefix = "updated")
+      assertViewSource("plan_agreement_vw", plan.agreements.single().id, "refreshed.agreement.creator", "HMPPS_AUTH")
     }
   }
 
@@ -238,6 +245,113 @@ class SnapshotIngestIntegrationTest : IntegrationTestBase() {
       assertThat(current.agreements.single().freeTexts.single().createdByAuthSource).isEqualTo("HMPPS_AUTH")
       assertViewSource("goal_vw", snapshot.goals.single().id, "goal.creator", "HMPPS_AUTH")
       assertViewSource("goal_vw", current.goals.single().id, "refreshed.goal.creator", "OASYS")
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = [false, true])
+  fun `countersigning preserves the plan at signing after independent edits`(signEventDelivered: Boolean) {
+    val signedAt = LocalDateTime.ofInstant(Instant.ofEpochMilli(VERSION), ZoneOffset.UTC)
+    val countersignedAt = signedAt.plusHours(2)
+    val signingPayload = payload(signedAt).copy(oasysEvent = OasysEvent.AWAITING_COUNTERSIGN)
+
+    stubAap("aap-query-1.json", "aap-timeline-1.json")
+    if (signEventDelivered) {
+      snapshotIngestService.ingestVersion(event(signedAt).copy(message = signingPayload), signingPayload)
+      transactionTemplate.execute {
+        val snapshot = repository.findByIdAndVersion(PLAN_ID, VERSION).orElseThrow()
+        assertThat(snapshot.oasysEvent).isEqualTo("AWAITING_COUNTERSIGN")
+        assertThat(snapshot.goals.single().title).isEqualTo("Find stable accommodation")
+      }
+    }
+
+    aapApi.stubModifiedSinceQuery(loadFixture("aap-query-1-rewrite.json"))
+    aapApi.stubTimelineQuery(loadFixture("aap-timeline-1-rewrite.json"))
+    coordinatorApi.stubEntityAssociations(loadFixture("coordinator-1-rewrite.json"))
+    aapApi.stubSoftDeletedSinceQuery("""{"queries":[{"result":{"assessments":[]}}]}""")
+    sentencePlanSyncService.sync()
+
+    transactionTemplate.execute {
+      val current = repository.findByIdAndVersion(PLAN_ID, SentencePlanEntity.CURRENT_VERSION).orElseThrow()
+      assertThat(current.goals.single().title).isEqualTo("Secure steady employment")
+    }
+
+    // AAP returns different content at the signing and countersigning boundaries.
+    stubAap("aap-query-1-rewrite.json", "aap-timeline-1-rewrite.json")
+    aapApi.stubFor(
+      post(urlEqualTo("/query"))
+        .atPriority(1)
+        .withRequestBody(matchingJsonPath("$.queries[0].timestamp", equalTo(signedAt.plusNanos(999_000).toString())))
+        .willReturn(
+          aResponse()
+            .withHeader("Content-Type", "application/json")
+            .withBody(versionQueryResponse("aap-query-1.json")),
+        ),
+    )
+    val timeline = listOf("aap-timeline-1.json", "aap-timeline-1-rewrite.json")
+      .flatMap { objectMapper.readTree(loadFixture(it)).at("/queries/0/result/timeline").toList() }
+      .joinToString()
+    aapApi.stubTimelineQuery(
+      """{"queries":[{"result":{"timeline":[$timeline],"pageInfo":{"pageNumber":0,"totalPages":1}}}]}""",
+    )
+
+    val countersigningPayload = signingPayload.copy(
+      oasysEvent = OasysEvent.COUNTERSIGNED,
+      incrementedAt = countersignedAt,
+    )
+    snapshotIngestService.ingestVersion(
+      event(countersignedAt).copy(message = countersigningPayload),
+      countersigningPayload,
+    )
+
+    transactionTemplate.execute {
+      val snapshot = repository.findByIdAndVersion(PLAN_ID, VERSION).orElseThrow()
+      val current = repository.findByIdAndVersion(PLAN_ID, SentencePlanEntity.CURRENT_VERSION).orElseThrow()
+      assertThat(snapshot.goals.single().title)
+        .describedAs("The returned signing version must not contain edits made before countersigning")
+        .isEqualTo("Find stable accommodation")
+      assertThat(snapshot.goals.single().steps.single().description).isEqualTo("Contact housing provider")
+      assertThat(snapshot.oasysEvent).isEqualTo("COUNTERSIGNED")
+      assertThat(current.goals.single().title).isEqualTo("Secure steady employment")
+    }
+  }
+
+  @Test
+  fun `current and signed snapshots keep separate copies of the same AAP items`() {
+    val source = loadFixture("aap-query-1.json")
+    aapApi.stubModifiedSinceQuery(source)
+    aapApi.stubTimelineQuery(loadFixture("aap-timeline-1.json"))
+    coordinatorApi.stubEntityAssociations(loadFixture("coordinator-1.json"))
+    aapApi.stubSoftDeletedSinceQuery("""{"queries":[{"result":{"assessments":[]}}]}""")
+    sentencePlanSyncService.sync()
+
+    stubAap("aap-query-1.json", "aap-timeline-1.json")
+    val signing = payload(FIRST_SEEN).copy(oasysEvent = OasysEvent.AWAITING_COUNTERSIGN)
+    snapshotIngestService.ingestVersion(event(FIRST_SEEN).copy(message = signing), signing)
+
+    val originalCurrentGoalId = transactionTemplate.execute {
+      repository.findByIdAndVersion(PLAN_ID, SentencePlanEntity.CURRENT_VERSION).orElseThrow().goals.single().id
+    }
+
+    aapApi.stubModifiedSinceQuery(source.replace("Find stable accommodation", "Review housing options"))
+    sentencePlanSyncService.sync()
+
+    transactionTemplate.execute {
+      val signed = repository.findByIdAndVersion(PLAN_ID, VERSION).orElseThrow()
+      val current = repository.findByIdAndVersion(PLAN_ID, SentencePlanEntity.CURRENT_VERSION).orElseThrow()
+      val signedGoal = signed.goals.single()
+      val currentGoal = current.goals.single()
+      assertThat(signedGoal.title).isEqualTo("Find stable accommodation")
+      assertThat(currentGoal.title).isEqualTo("Review housing options")
+      assertThat(currentGoal.id).isEqualTo(originalCurrentGoalId)
+      assertThat(currentGoal.id).isNotEqualTo(signedGoal.id)
+      assertThat(currentGoal.sourceItemId).isEqualTo(signedGoal.sourceItemId)
+      assertThat(currentGoal.steps.single().id).isNotEqualTo(signedGoal.steps.single().id)
+      assertThat(currentGoal.steps.single().sourceItemId).isEqualTo(signedGoal.steps.single().sourceItemId)
+      assertThat(currentGoal.freeTexts.single().id).isNotEqualTo(signedGoal.freeTexts.single().id)
+      assertThat(currentGoal.freeTexts.single().sourceItemId).isEqualTo(signedGoal.freeTexts.single().sourceItemId)
+      assertThat(current.agreements.single().id).isNotEqualTo(signed.agreements.single().id)
+      assertThat(current.agreements.single().sourceItemId).isEqualTo(signed.agreements.single().sourceItemId)
     }
   }
 
