@@ -44,6 +44,12 @@ spring:
     error:
       include-message: always
 
+  # One thread per sync (san and sp)
+  task:
+    scheduling:
+      pool:
+        size: 2
+
   datasource:
     # Timeouts are in seconds. socketTimeout bounds a read on a connection an RDS failover has
     # left black-holed; without it pgjdbc blocks forever and wedges the single-threaded
@@ -121,6 +127,9 @@ app:
   sync:
     enabled: ${SYNC_ENABLED:false}
     interval-minutes: ${SYNC_INTERVAL_MINUTES:60}
+  # Off until the AAP UI question endpoint exists: every export needs question text from it
+  san-export-sync:
+    enabled: ${SAN_EXPORT_SYNC_ENABLED:false}
 
 # `coordinator-queue` profile registers the SQS queue. The listener is a separate switch
 # (COORDINATOR_EVENT_LISTENER_ENABLED) so it can be off while the queue is configured.
