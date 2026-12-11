@@ -1,5 +1,7 @@
 package uk.gov.justice.digital.hmpps.arnsassessmentviewapi.client
 
+import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.databind.ObjectMapper
 import org.slf4j.LoggerFactory
 import org.springframework.http.HttpStatus
 import org.springframework.http.MediaType
@@ -29,6 +31,7 @@ import java.util.UUID
 @Component
 class AapApiClient(
   private val aapApiWebClient: WebClient,
+  private val objectMapper: ObjectMapper,
 ) {
   fun queryModifiedSince(
     assessmentType: String,
@@ -46,6 +49,33 @@ class AapApiClient(
         limit = limit,
       ),
     )
+  }
+
+  // Same as queryModifiedSince but with raw json,.
+  fun queryModifiedSinceRaw(
+    assessmentType: String,
+    since: LocalDateTime,
+    after: UUID? = null,
+    limit: Int = 50,
+  ): JsonNode {
+    log.info("Querying AAP for {} modified since {} (after={}, raw)", assessmentType, since, after)
+    val query = GetAssessmentsModifiedSinceQuery(
+      user = SYNC_USER,
+      assessmentType = assessmentType,
+      since = since,
+      after = after,
+      limit = limit,
+    )
+
+    val body: String = aapApiWebClient.post()
+      .uri("/query")
+      .contentType(MediaType.APPLICATION_JSON)
+      .bodyValue(QueriesRequest(queries = listOf(query)))
+      .retrieve()
+      .bodyToMono<String>()
+      .block()
+      ?: error("Null response from AAP /query")
+    return objectMapper.readTree(body).path("queries").path(0).path("result")
   }
 
   fun querySoftDeletedSince(
