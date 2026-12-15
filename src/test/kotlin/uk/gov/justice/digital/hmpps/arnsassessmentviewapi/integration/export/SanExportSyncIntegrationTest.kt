@@ -260,6 +260,23 @@ class SanExportSyncIntegrationTest : IntegrationTestBase() {
   }
 
   @Test
+  fun `leaves the row alone and keeps the watermark when the latest version has no formVersion`() {
+    stubModifiedSince(sanAssessment())
+    syncService.sync()
+    jdbcTemplate.update("DELETE FROM sync_state WHERE id = 'san_export'")
+
+    val malformed: ObjectNode = sanAssessment()
+    malformed.remove("formVersion")
+    stubModifiedSince()
+    stubSoftDeleted(ASSESSMENT_UUID)
+    stubLatest(malformed)
+    syncService.sync()
+
+    assertThat(repository.findAll().single().assessment.path("state").asText()).isEqualTo("LATEST")
+    assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM sync_state WHERE id = 'san_export'", Int::class.java)).isZero()
+  }
+
+  @Test
   fun `keeps the watermark where it was when the latest version lookup fails`() {
     stubModifiedSince()
     stubSoftDeleted(ASSESSMENT_UUID)

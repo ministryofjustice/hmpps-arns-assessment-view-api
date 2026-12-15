@@ -77,8 +77,9 @@ class AapApiClient(
   fun queryLatestRaw(assessmentUuid: UUID): JsonNode {
     log.info("Querying AAP for latest version of assessment {} (raw)", assessmentUuid)
     val result: JsonNode = executeRawQuery(AssessmentVersionQuery(user = SYNC_USER, assessmentIdentifier = UuidIdentifier(assessmentUuid)))
-    if (!result.path("assessmentUuid").isTextual) {
-      error("Malformed AAP /query response: no assessmentUuid")
+    // formVersion is always sent, as "" when deleted, so a missing one means the response is broken
+    if (!result.path("assessmentUuid").isTextual || !result.path("formVersion").isTextual) {
+      error("Malformed AAP /query response: no assessmentUuid or formVersion")
     }
     return result
   }
