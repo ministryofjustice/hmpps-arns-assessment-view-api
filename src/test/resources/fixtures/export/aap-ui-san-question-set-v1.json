@@ -1,0 +1,23 @@
+{
+  "accommodation": [
+    {
+      "code": "short_term_accommodation_end_date",
+      "text": "Enter expected end date (optional)"
+    },
+    {
+      "code": "type_of_settled_accommodation",
+      "text": "Select the type of settled accommodation"
+    }
+  ],
+  "personal-relationships-and-community": [
+    {
+      "code": "personal_relationships_community_children_details",
+      "text": "Are there any children in %1 life?",
+      "someFieldUnknownToViewApi": true
+    },
+    {
+      "code": "personal_relationships_community_parental_responsibilities",
+      "text": "Does %1 have any parenting responsibilities?"
+    }
+  ]
+}
