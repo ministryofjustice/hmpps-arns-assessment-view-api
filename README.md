@@ -35,7 +35,9 @@ args:
   - --snapshot-repair.expected-updated-at=<UTC instant from updated_at>
 ```
 
-The job does not run scheduled sync or consume the coordinator queue. It rebuilds only that snapshot's child rows, preserving the snapshot ID, timestamps, associations, OASys event and deletion flag. It uses the original version time for countersign outcomes and `updated_at` converted back to the ingestion time zone for other events. Use the same time zone as the deployment (the image defaults to `Europe/London`). An unavailable source or a stale target fails the job without replacing data. Review the Job logs and verify the repaired rows using the same snapshot ID in the reporting views. Rerunning the same arguments against unchanged source data is safe; if the stored timestamp has changed, inspect the newer snapshot before deciding whether it still needs repair.
+For events other than `AWAITING_DOUBLE_COUNTERSIGN`, `COUNTERSIGNED`, `DOUBLE_COUNTERSIGNED` and `REJECTED`, also set `--snapshot-repair.original-incremented-at=<ISO-8601 local date-time>` to the exact `incrementedAt` from the Coordinator event that produced the stored snapshot (for example `2026-03-29T01:30:00`, without an offset or `Z`). Do not reconstruct it from `updated_at`: a daylight-saving gap can change the time. If the original event timestamp is unavailable, do not repair that snapshot. The four countersign outcomes use the original version time and do not need this argument. `expected-updated-at` remains required for every repair to guard against newer writes.
+
+The job does not run scheduled sync or consume the coordinator queue. It rebuilds only that snapshot's child rows, preserving the snapshot ID, timestamps, associations, OASys event and deletion flag. An unavailable source or a stale target fails the job without replacing data. Review the Job logs and verify the repaired rows using the same snapshot ID in the reporting views. Rerunning the same arguments against unchanged source data is safe; if the stored timestamp has changed, inspect the newer snapshot before deciding whether it still needs repair.
 
 ## Local Development
 

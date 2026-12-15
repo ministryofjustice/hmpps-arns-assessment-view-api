@@ -13,7 +13,6 @@ import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.messaging.VersionPaylo
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.repository.SentencePlanRepository
 import java.time.Instant
 import java.time.LocalDateTime
-import java.time.ZoneId
 import java.time.ZoneOffset
 import java.util.UUID
 
@@ -91,7 +90,7 @@ class SnapshotIngestService(
     )
   }
 
-  fun repairSnapshot(id: UUID, version: Long, expectedUpdatedAt: Instant) {
+  fun repairSnapshot(id: UUID, version: Long, expectedUpdatedAt: Instant, originalIncrementedAt: LocalDateTime? = null) {
     require(version > 0) { "Repair requires a positive historical snapshot version" }
     val target = sentencePlanRepository.findByIdAndVersion(id, version).orElseThrow {
       IllegalStateException("Snapshot $id@$version does not exist")
@@ -99,8 +98,7 @@ class SnapshotIngestService(
     check(target.updatedAt == expectedUpdatedAt) { "Snapshot $id@$version has a different updated_at; inspect it before retrying" }
     val event = OasysEvent.entries.firstOrNull { it.name == target.oasysEvent }
     checkNotNull(event) { "Snapshot $id@$version has no recognized OASys event; cannot determine historical AAP time" }
-    // Reverse the local-zone conversion used when storing the coordinator event timestamp.
-    val asOf = contentAsOf(event, version, LocalDateTime.ofInstant(expectedUpdatedAt, ZoneId.systemDefault()))
+    val asOf = contentAsOf(event, version, originalIncrementedAt)
     val assessment = checkNotNull(aapApiClient.queryAt(id, asOf)) { "AAP returned no assessment for $id at $asOf; nothing was changed" }
     check(assessment.assessmentUuid == id) { "AAP returned a different assessment for $id at $asOf; nothing was changed" }
     val authorship = timelineAuthorshipFetcher.fetchIfNeeded(assessment, historicQueryTimestamp(asOf))
@@ -125,13 +123,13 @@ class SnapshotIngestService(
     sentencePlanRepository.saveAndFlush(snapshot)
   }
 
-  private fun contentAsOf(event: OasysEvent, version: Long, eventTime: LocalDateTime): LocalDateTime = when (event) {
+  private fun contentAsOf(event: OasysEvent, version: Long, eventTime: LocalDateTime?): LocalDateTime = when (event) {
     OasysEvent.AWAITING_DOUBLE_COUNTERSIGN,
     OasysEvent.COUNTERSIGNED,
     OasysEvent.DOUBLE_COUNTERSIGNED,
     OasysEvent.REJECTED,
     -> LocalDateTime.ofInstant(Instant.ofEpochMilli(version), ZoneOffset.UTC)
-    else -> eventTime
+    else -> requireNotNull(eventTime) { "Repair of a $event snapshot requires --snapshot-repair.original-incremented-at from the Coordinator event" }
   }
 
   fun applyDeleteFlagUpdate(envelope: CoordinatorEvent, payload: DeleteFlagUpdatePayload) {
