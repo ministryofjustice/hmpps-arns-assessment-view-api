@@ -66,18 +66,19 @@ class AapApiClient(
       after = after,
       limit = limit,
     )
-
-    val body: String = aapApiWebClient.post()
-      .uri("/query")
-      .contentType(MediaType.APPLICATION_JSON)
-      .bodyValue(QueriesRequest(queries = listOf(query)))
-      .retrieve()
-      .bodyToMono<String>()
-      .block()
-      ?: error("Null response from AAP /query")
-    val result: JsonNode = objectMapper.readTree(body).path("queries").path(0).path("result")
+    val result: JsonNode = executeRawQuery(query)
     if (!result.path("assessments").isArray) {
       error("Malformed AAP /query response: no assessments array")
+    }
+    return result
+  }
+
+  // The assessment as raw json.
+  fun queryLatestRaw(assessmentUuid: UUID): JsonNode {
+    log.info("Querying AAP for latest version of assessment {} (raw)", assessmentUuid)
+    val result: JsonNode = executeRawQuery(AssessmentVersionQuery(user = SYNC_USER, assessmentIdentifier = UuidIdentifier(assessmentUuid)))
+    if (!result.path("assessmentUuid").isTextual) {
+      error("Malformed AAP /query response: no assessmentUuid")
     }
     return result
   }
@@ -158,6 +159,18 @@ class AapApiClient(
       pageSize = pageSize,
     ),
   )
+
+  private fun executeRawQuery(query: RequestableQuery): JsonNode {
+    val body: String = aapApiWebClient.post()
+      .uri("/query")
+      .contentType(MediaType.APPLICATION_JSON)
+      .bodyValue(QueriesRequest(queries = listOf(query)))
+      .retrieve()
+      .bodyToMono<String>()
+      .block()
+      ?: error("Null response from AAP /query")
+    return objectMapper.readTree(body).path("queries").path(0).path("result")
+  }
 
   private inline fun <reified T> executeQuery(query: RequestableQuery): T {
     val response = aapApiWebClient.post()

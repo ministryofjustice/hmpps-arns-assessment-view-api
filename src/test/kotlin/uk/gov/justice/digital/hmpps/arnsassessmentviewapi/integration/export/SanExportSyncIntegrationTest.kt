@@ -66,6 +66,7 @@ class SanExportSyncIntegrationTest : IntegrationTestBase() {
     coordinatorApi.stubEntityAssociations("""{"$ASSESSMENT_UUID": {"oasysAssessmentPk": "1000001", "regionPrisonCode": "LDN", "baseVersion": 1}}""")
     aapUi.stubQuestionSet("strengths-and-needs", "v1.0", fixture("aap-ui-san-question-set-sync.json"))
     stubUsers(timeline(timelineItem("AssessmentAnswersUpdatedEvent", "OASYS_UPDATER")), timeline(timelineItem("AssessmentCreatedEvent", "OASYS_CREATOR")))
+    stubSoftDeleted()
   }
 
   @Test
@@ -203,6 +204,83 @@ class SanExportSyncIntegrationTest : IntegrationTestBase() {
   }
 
   @Test
+  fun `marks the row SOFT_DELETED when a soft delete leaves nothing of the assessment`() {
+    stubModifiedSince(sanAssessment())
+    syncService.sync()
+
+    stubModifiedSince()
+    stubSoftDeleted(ASSESSMENT_UUID)
+    stubLatest(blankAssessment())
+    syncService.sync()
+
+    val row: AssessmentExportEntity = repository.findAll().single()
+    assertThat(row.assessment.path("state").asText()).isEqualTo("SOFT_DELETED")
+    assertThat(row.assessment.path("questions")).hasSize(2)
+  }
+
+  @Test
+  fun `re-exports the earlier state when a soft delete only rolls the assessment back`() {
+    stubModifiedSince(sanAssessment())
+    syncService.sync()
+
+    val rolledBack: ObjectNode = sanAssessment()
+    rolledBack.put("updatedAt", "2026-11-10T10:00:00")
+    (rolledBack.path("answers") as ObjectNode).remove("living_with")
+    stubModifiedSince()
+    stubSoftDeleted(ASSESSMENT_UUID)
+    stubLatest(rolledBack)
+    coordinatorApi.stubEntityAssociations("""{"$ASSESSMENT_UUID": {"oasysAssessmentPk": "999", "regionPrisonCode": "LDN", "baseVersion": 1}}""")
+    syncService.sync()
+
+    val row: AssessmentExportEntity = repository.findAll().single()
+    assertThat(row.assessment.path("state").asText()).isEqualTo("LATEST")
+    assertThat(row.assessment.path("questions").map { it.path("code").asText() }).containsExactly("current_accommodation")
+    assertThat(row.versionTimestamp).isEqualTo(LocalDateTime.parse("2026-11-10T10:00:00").atZone(ZoneId.systemDefault()).toInstant())
+    assertThat(row.oasysSetPk).isEqualTo(999L)
+  }
+
+  @Test
+  fun `puts a soft-deleted assessment back to LATEST in the same row when it comes back`() {
+    stubModifiedSince(sanAssessment())
+    syncService.sync()
+    stubModifiedSince()
+    stubSoftDeleted(ASSESSMENT_UUID)
+    stubLatest(blankAssessment())
+    syncService.sync()
+
+    val undeleted: ObjectNode = sanAssessment()
+    undeleted.put("updatedAt", "2026-11-25T08:00:00")
+    stubModifiedSince(undeleted)
+    stubSoftDeleted()
+    syncService.sync()
+
+    val row: AssessmentExportEntity = repository.findAll().single()
+    assertThat(row.assessment.path("state").asText()).isEqualTo("LATEST")
+    assertThat(row.versionTimestamp).isEqualTo(LocalDateTime.parse("2026-11-25T08:00:00").atZone(ZoneId.systemDefault()).toInstant())
+  }
+
+  @Test
+  fun `keeps the watermark where it was when the latest version lookup fails`() {
+    stubModifiedSince()
+    stubSoftDeleted(ASSESSMENT_UUID)
+    aapApi.stubAssessmentVersionQuery("{}", status = 500)
+
+    syncService.sync()
+
+    assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM sync_state WHERE id = 'san_export'", Int::class.java)).isZero()
+  }
+
+  @Test
+  fun `keeps the watermark where it was when the soft-delete lookup fails`() {
+    stubModifiedSince(sanAssessment())
+    aapApi.stubSoftDeletedSinceQuery("{}", status = 500)
+
+    assertThatThrownBy { syncService.sync() }
+
+    assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM sync_state WHERE id = 'san_export'", Int::class.java)).isZero()
+  }
+
+  @Test
   fun `replaces the LATEST row when the assessment is edited`() {
     stubModifiedSince(sanAssessment())
     syncService.sync()
@@ -283,6 +361,26 @@ class SanExportSyncIntegrationTest : IntegrationTestBase() {
   private fun modifiedSinceRequests(): List<JsonNode> = aapApi
     .findAll(postRequestedFor(urlEqualTo("/query")).withRequestBody(containing("GetAssessmentsModifiedSinceQuery")))
     .map { objectMapper.readTree(it.bodyAsString).path("queries").path(0) }
+
+  private fun stubLatest(assessment: JsonNode) {
+    aapApi.stubAssessmentVersionQuery("""{"queries":[{"result":$assessment}]}""")
+  }
+
+  // What AAP returns once every event is soft deleted: the assessment, but with nothing in it
+  private fun blankAssessment(): ObjectNode {
+    val blank: ObjectNode = sanAssessment()
+    blank.put("formVersion", "")
+    blank.put("updatedAt", blank.path("createdAt").asText())
+    blank.putObject("answers")
+    blank.putObject("properties")
+    blank.putArray("collections")
+    return blank
+  }
+
+  private fun stubSoftDeleted(vararg uuids: UUID) {
+    val deleted: String = uuids.joinToString(",") { "\"$it\"" }
+    aapApi.stubSoftDeletedSinceQuery("""{"queries":[{"result":{"assessments":[$deleted]}}]}""")
+  }
 
   private fun stubUsers(newest: String, created: String) {
     aapApi.stubTimelineQuery(newest)
