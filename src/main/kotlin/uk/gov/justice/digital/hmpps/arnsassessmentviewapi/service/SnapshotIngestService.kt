@@ -64,7 +64,7 @@ class SnapshotIngestService(
       return
     }
 
-    val authorship = timelineAuthorshipFetcher.fetchIfNeeded(assessment)
+    val authorship = timelineAuthorshipFetcher.fetchIfNeeded(assessment, historicQueryTimestamp(contentAsOf))
 
     val written = transactionTemplate.execute {
       // Another event can win while AAP is being queried.

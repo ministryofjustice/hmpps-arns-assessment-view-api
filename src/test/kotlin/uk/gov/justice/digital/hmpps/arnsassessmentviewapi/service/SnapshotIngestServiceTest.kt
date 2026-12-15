@@ -127,13 +127,14 @@ class SnapshotIngestServiceTest {
     val event = versionEvent()
     val payload = event.message as VersionPayload
     val existing = if (hasExisting) snapshot(event).apply { updatedAt = updatedAt.minusSeconds(1) } else null
+    val authorshipCutoff = payload.incrementedAt.plusNanos(999_000)
     val source = assessment(event.entityUuid)
     val authorship = emptyMap<UUID, ItemAuthorship>()
     val mapped = snapshot(event)
     whenever(sentencePlanRepository.findByIdAndVersion(event.entityUuid, payload.version)).thenReturn(Optional.ofNullable(existing))
     whenever(sentencePlanRepository.lockByIdAndVersion(event.entityUuid, payload.version)).thenReturn(existing)
     whenever(aapApiClient.queryAt(event.entityUuid, payload.incrementedAt)).thenReturn(source)
-    whenever(timelineAuthorshipFetcher.fetchIfNeeded(source)).thenReturn(authorship)
+    whenever(timelineAuthorshipFetcher.fetchIfNeeded(source, authorshipCutoff)).thenReturn(authorship)
     whenever(mapper.toEntity(source, payload, existing, authorship)).thenReturn(mapped)
     whenever(transactionTemplate.execute<Any?>(any())).thenAnswer { invocation ->
       @Suppress("UNCHECKED_CAST")
@@ -143,7 +144,7 @@ class SnapshotIngestServiceTest {
     service.ingestVersion(event, payload)
 
     verify(aapApiClient).queryAt(event.entityUuid, payload.incrementedAt)
-    verify(timelineAuthorshipFetcher).fetchIfNeeded(source)
+    verify(timelineAuthorshipFetcher).fetchIfNeeded(source, authorshipCutoff)
     verify(mapper).toEntity(source, payload, existing, authorship)
     verify(sentencePlanRepository).findByIdAndVersion(event.entityUuid, payload.version)
     verify(sentencePlanRepository).lockByIdAndVersion(event.entityUuid, payload.version)
@@ -158,12 +159,13 @@ class SnapshotIngestServiceTest {
     val event = versionEvent()
     val payload = (event.message as VersionPayload).copy(oasysEvent = outcome)
     val versionTime = LocalDateTime.ofInstant(Instant.ofEpochMilli(payload.version), ZoneOffset.UTC)
+    val authorshipCutoff = versionTime.plusNanos(999_000)
     val source = assessment(event.entityUuid)
     val authorship = emptyMap<UUID, ItemAuthorship>()
     val mapped = snapshot(event)
     whenever(sentencePlanRepository.findByIdAndVersion(event.entityUuid, payload.version)).thenReturn(Optional.empty())
     whenever(aapApiClient.queryAt(event.entityUuid, versionTime)).thenReturn(source)
-    whenever(timelineAuthorshipFetcher.fetchIfNeeded(source)).thenReturn(authorship)
+    whenever(timelineAuthorshipFetcher.fetchIfNeeded(source, authorshipCutoff)).thenReturn(authorship)
     whenever(mapper.toEntity(source, payload, null, authorship)).thenReturn(mapped)
     whenever(transactionTemplate.execute<Any?>(any())).thenAnswer { invocation ->
       @Suppress("UNCHECKED_CAST")
@@ -173,6 +175,7 @@ class SnapshotIngestServiceTest {
     service.ingestVersion(event, payload)
 
     verify(aapApiClient).queryAt(event.entityUuid, versionTime)
+    verify(timelineAuthorshipFetcher).fetchIfNeeded(source, authorshipCutoff)
     verify(mapper).toEntity(source, payload, null, authorship)
     verify(sentencePlanRepository).save(mapped)
   }

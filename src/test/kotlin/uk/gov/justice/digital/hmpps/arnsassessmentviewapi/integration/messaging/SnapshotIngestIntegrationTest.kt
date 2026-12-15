@@ -290,9 +290,16 @@ class SnapshotIngestIntegrationTest : IntegrationTestBase() {
             .withBody(versionQueryResponse("aap-query-1.json")),
         ),
     )
-    val timeline = listOf("aap-timeline-1.json", "aap-timeline-1-rewrite.json")
-      .flatMap { objectMapper.readTree(loadFixture(it)).at("/queries/0/result/timeline").toList() }
-      .joinToString()
+    val signingUpdater = objectMapper.readTree(loadFixture("aap-timeline-1.json"))
+      .at("/queries/0/result/timeline").single { it.path("customType").asText() == "GOAL_UPDATED" }
+    val laterUpdater = signingUpdater.toString()
+      .replace("00000000-0000-0000-0000-000000000005", "00000000-0000-0000-0000-000000000006")
+      .replace("2026-01-02T11:00:00", signedAt.plusHours(1).toString())
+      .replace("99999999-9999-9999-9999-000000000099", "99999999-9999-9999-9999-000000000098")
+      .replace("goal.updater", "later.goal.updater")
+    val timelineEvents = listOf("aap-timeline-1.json", "aap-timeline-1-rewrite.json")
+      .flatMap { objectMapper.readTree(loadFixture(it)).at("/queries/0/result/timeline").map { event -> event.toString() } }
+    val timeline = (timelineEvents + laterUpdater).joinToString()
     aapApi.stubTimelineQuery(
       """{"queries":[{"result":{"timeline":[$timeline],"pageInfo":{"pageNumber":0,"totalPages":1}}}]}""",
     )
@@ -313,6 +320,8 @@ class SnapshotIngestIntegrationTest : IntegrationTestBase() {
         .describedAs("The returned signing version must not contain edits made before countersigning")
         .isEqualTo("Find stable accommodation")
       assertThat(snapshot.goals.single().steps.single().description).isEqualTo("Contact housing provider")
+      assertThat(snapshot.goals.single().updatedByUserId).isEqualTo(UUID.fromString("99999999-9999-9999-9999-000000000099"))
+      assertThat(snapshot.goals.single().updatedBySourceUserId).isEqualTo("goal.updater")
       assertThat(snapshot.oasysEvent).isEqualTo("COUNTERSIGNED")
       assertThat(current.goals.single().title).isEqualTo("Secure steady employment")
     }
