@@ -9,7 +9,6 @@ import org.junit.jupiter.params.provider.ValueSource
 import org.mockito.kotlin.any
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
-import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.verifyNoMoreInteractions
@@ -33,6 +32,7 @@ import java.time.LocalDateTime
 import java.time.ZoneOffset
 import java.util.Optional
 import java.util.UUID
+import java.util.function.Consumer
 
 class SnapshotIngestServiceTest {
 
@@ -96,6 +96,31 @@ class SnapshotIngestServiceTest {
     verifyNoInteractions(aapApiClient, timelineAuthorshipFetcher, mapper, transactionTemplate)
   }
 
+  @Test
+  fun `repair refuses to write after a newer event wins during source lookup`() {
+    val event = versionEvent()
+    val payload = event.message as VersionPayload
+    val target = snapshot(event)
+    val newer = snapshot(event).apply { updatedAt = updatedAt.plusSeconds(1) }
+    val source = assessment(event.entityUuid)
+    whenever(sentencePlanRepository.findByIdAndVersion(event.entityUuid, payload.version)).thenReturn(Optional.of(target))
+    whenever(aapApiClient.queryAt(event.entityUuid, payload.incrementedAt)).thenReturn(source)
+    whenever(sentencePlanRepository.lockByIdAndVersion(event.entityUuid, payload.version)).thenReturn(newer)
+    whenever(transactionTemplate.executeWithoutResult(any())).thenAnswer { invocation ->
+      invocation.getArgument<Consumer<TransactionStatus>>(0).accept(mock())
+    }
+
+    val error = assertThrows<IllegalStateException> {
+      service.repairSnapshot(event.entityUuid, payload.version, target.updatedAt)
+    }
+
+    assertThat(error).hasMessageContaining("changed during AAP lookup")
+    verify(sentencePlanRepository).findByIdAndVersion(event.entityUuid, payload.version)
+    verify(sentencePlanRepository).lockByIdAndVersion(event.entityUuid, payload.version)
+    verifyNoMoreInteractions(sentencePlanRepository)
+    verifyNoInteractions(mapper)
+  }
+
   @ParameterizedTest
   @ValueSource(booleans = [true, false])
   fun `newer events and missing snapshots ingest assessment content`(hasExisting: Boolean) {
@@ -106,6 +131,7 @@ class SnapshotIngestServiceTest {
     val authorship = emptyMap<UUID, ItemAuthorship>()
     val mapped = snapshot(event)
     whenever(sentencePlanRepository.findByIdAndVersion(event.entityUuid, payload.version)).thenReturn(Optional.ofNullable(existing))
+    whenever(sentencePlanRepository.lockByIdAndVersion(event.entityUuid, payload.version)).thenReturn(existing)
     whenever(aapApiClient.queryAt(event.entityUuid, payload.incrementedAt)).thenReturn(source)
     whenever(timelineAuthorshipFetcher.fetchIfNeeded(source)).thenReturn(authorship)
     whenever(mapper.toEntity(source, payload, existing, authorship)).thenReturn(mapped)
@@ -119,7 +145,8 @@ class SnapshotIngestServiceTest {
     verify(aapApiClient).queryAt(event.entityUuid, payload.incrementedAt)
     verify(timelineAuthorshipFetcher).fetchIfNeeded(source)
     verify(mapper).toEntity(source, payload, existing, authorship)
-    verify(sentencePlanRepository, times(2)).findByIdAndVersion(event.entityUuid, payload.version)
+    verify(sentencePlanRepository).findByIdAndVersion(event.entityUuid, payload.version)
+    verify(sentencePlanRepository).lockByIdAndVersion(event.entityUuid, payload.version)
     if (existing != null) verify(sentencePlanRepository).saveAndFlush(existing)
     verify(sentencePlanRepository).save(mapped)
     verifyNoMoreInteractions(sentencePlanRepository)
@@ -239,6 +266,7 @@ class SnapshotIngestServiceTest {
       createdAt = payload.incrementedAt.toInstant(),
       updatedAt = payload.incrementedAt.toInstant(),
       version = payload.version,
+      oasysEvent = payload.oasysEvent.name,
       oasysPk = "old-pk",
       regionCode = "OLD",
     )

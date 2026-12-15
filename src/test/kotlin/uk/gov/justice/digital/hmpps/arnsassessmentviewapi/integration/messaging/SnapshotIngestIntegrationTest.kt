@@ -10,6 +10,7 @@ import com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.assertThrows
 import org.junit.jupiter.api.extension.ExtendWith
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
@@ -34,6 +35,7 @@ import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.service.SentencePlanSy
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.service.SnapshotIngestService
 import java.time.Instant
 import java.time.LocalDateTime
+import java.time.ZoneId
 import java.time.ZoneOffset
 import java.util.UUID
 
@@ -317,6 +319,72 @@ class SnapshotIngestIntegrationTest : IntegrationTestBase() {
   }
 
   @Test
+  fun `repair replaces a populated damaged countersigned snapshot without changing metadata or current state`() {
+    val signedAt = LocalDateTime.ofInstant(Instant.ofEpochMilli(VERSION), ZoneOffset.UTC)
+    val countersignedAt = signedAt.plusHours(2)
+    val storedTimestamp = countersignedAt.atZone(ZoneId.systemDefault()).toInstant()
+    val countersigned = payload(countersignedAt).copy(oasysEvent = OasysEvent.COUNTERSIGNED, deleted = true)
+    fun signedQuery() = post(urlEqualTo("/query"))
+      .withRequestBody(matchingJsonPath("$.queries[0].timestamp", equalTo(signedAt.plusNanos(999_000).toString())))
+      .atPriority(1)
+    fun stubSignedVersion(fixture: String) {
+      aapApi.stubFor(
+        signedQuery().willReturn(
+          aResponse().withHeader("Content-Type", "application/json").withBody(versionQueryResponse(fixture)),
+        ),
+      )
+    }
+
+    stubAap("aap-query-1-rewrite.json", "aap-timeline-1-rewrite.json")
+    stubSignedVersion("aap-query-1-rewrite.json")
+    snapshotIngestService.ingestVersion(event(countersignedAt), countersigned)
+
+    aapApi.stubModifiedSinceQuery(loadFixture("aap-query-1-rewrite.json"))
+    coordinatorApi.stubEntityAssociations(loadFixture("coordinator-1-rewrite.json"))
+    aapApi.stubSoftDeletedSinceQuery("""{"queries":[{"result":{"assessments":[]}}]}""")
+    sentencePlanSyncService.sync()
+
+    val metadata = snapshotRow()
+    val current = planWithGoal(SentencePlanEntity.CURRENT_VERSION)
+    val damaged = planWithGoal(VERSION)
+    assertThat(damaged["title"]).isEqualTo("Secure steady employment")
+    val beforeRepair = childRows()
+    aapApi.stubFor(signedQuery().willReturn(aResponse().withStatus(404)))
+
+    assertThrows<IllegalStateException> {
+      snapshotIngestService.repairSnapshot(PLAN_ID, VERSION, storedTimestamp)
+    }
+    assertThat(snapshotRow()).isEqualTo(metadata)
+    assertThat(childRows()).isEqualTo(beforeRepair)
+
+    stubSignedVersion("aap-query-1.json")
+    aapApi.stubTimelineQuery(loadFixture("aap-timeline-1.json").replace("2026-01-02T11:00:00", countersignedAt.toString()))
+
+    snapshotIngestService.repairSnapshot(PLAN_ID, VERSION, storedTimestamp)
+
+    assertThat(snapshotRow()).isEqualTo(metadata)
+    assertThat(planWithGoal(SentencePlanEntity.CURRENT_VERSION)).isEqualTo(current)
+    transactionTemplate.execute {
+      val repaired = repository.findByIdAndVersion(PLAN_ID, VERSION).orElseThrow()
+      val goal = repaired.goals.single()
+      assertThat(goal.title).isEqualTo("Find stable accommodation")
+      assertThat(goal.updatedBySourceUserId).isNull()
+      assertThat(goal.steps.single().description).isEqualTo("Contact housing provider")
+      assertThat(goal.freeTexts).hasSize(1)
+      assertThat(repaired.agreements.single().freeTexts).hasSize(1)
+      assertThat(repaired.identifiers.single().value).isEqualTo("X000001")
+    }
+
+    val repairedRows = childRows()
+    snapshotIngestService.repairSnapshot(PLAN_ID, VERSION, storedTimestamp)
+    assertThat(snapshotRow()).isEqualTo(metadata)
+    val rerunRows = childRows()
+    repairedRows.forEach { (table, rows) ->
+      assertThat(rerunRows.getValue(table)).containsExactlyInAnyOrderElementsOf(rows)
+    }
+  }
+
+  @Test
   fun `current and signed snapshots keep separate copies of the same AAP items`() {
     val source = loadFixture("aap-query-1.json")
     aapApi.stubModifiedSinceQuery(source)
@@ -352,8 +420,37 @@ class SnapshotIngestIntegrationTest : IntegrationTestBase() {
       assertThat(currentGoal.freeTexts.single().sourceItemId).isEqualTo(signedGoal.freeTexts.single().sourceItemId)
       assertThat(current.agreements.single().id).isNotEqualTo(signed.agreements.single().id)
       assertThat(current.agreements.single().sourceItemId).isEqualTo(signed.agreements.single().sourceItemId)
+      for (plan in listOf(signed, current)) {
+        val goal = plan.goals.single()
+        val agreement = plan.agreements.single()
+        assertThat(
+          jdbcTemplate.queryForMap(
+            """
+            SELECT g.source_item_id AS goal, s.source_item_id AS step, n.source_item_id AS note,
+                   a.source_item_id AS agreement, t.source_item_id AS agreement_text
+            FROM goal_vw g
+            JOIN step_vw s ON s.goal_id = g.id
+            JOIN free_text_vw n ON n.goal_id = g.id
+            JOIN plan_agreement_vw a ON a.sentence_plan_id = g.sentence_plan_id
+            JOIN free_text_vw t ON t.plan_agreement_id = a.id
+            WHERE g.sentence_plan_id = ?
+            """.trimIndent(),
+            plan.snapshotId,
+          ),
+        ).containsEntry("goal", goal.sourceItemId)
+          .containsEntry("step", goal.steps.single().sourceItemId)
+          .containsEntry("note", goal.freeTexts.single().sourceItemId)
+          .containsEntry("agreement", agreement.sourceItemId)
+          .containsEntry("agreement_text", null)
+      }
     }
   }
+
+  private fun planWithGoal(version: Long) = jdbcTemplate.queryForMap(
+    "SELECT sp.*, g.id AS goal_id, g.title FROM sentence_plan sp JOIN goal g ON g.sentence_plan_id = sp.snapshot_id WHERE sp.id = ? AND sp.version = ?",
+    PLAN_ID,
+    version,
+  )
 
   private fun snapshotRow() = jdbcTemplate.queryForMap(
     """SELECT * FROM "assessment-view".sentence_plan WHERE id = ? AND version = ?""",

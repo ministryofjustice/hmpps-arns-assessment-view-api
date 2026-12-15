@@ -16,10 +16,10 @@ class TimelineAuthorshipFetcher(
   private val aapApiClient: AapApiClient,
 ) {
 
-  fun fetchIfNeeded(assessment: AssessmentVersionQueryResult): Map<UUID, ItemAuthorship> {
+  fun fetchIfNeeded(assessment: AssessmentVersionQueryResult, asOf: LocalDateTime? = null): Map<UUID, ItemAuthorship> {
     if (!needsTimelineAuthorship(assessment)) return emptyMap()
-    val creators = harvestCreatedBy(assessment.assessmentUuid)
-    val goalUpdatedBy = harvestGoalUpdatedBy(assessment.assessmentUuid)
+    val creators = harvestCreatedBy(assessment.assessmentUuid, asOf)
+    val goalUpdatedBy = harvestGoalUpdatedBy(assessment.assessmentUuid, asOf)
     return creators.mapValues { (itemUuid, creator) ->
       val updater = goalUpdatedBy[itemUuid]
       ItemAuthorship(
@@ -39,7 +39,7 @@ class TimelineAuthorshipFetcher(
     (collection.name == COLLECTION_PLAN_AGREEMENTS || collection.name == COLLECTION_GOALS) && collection.items.isNotEmpty()
   }
 
-  private fun harvestCreatedBy(assessmentUuid: UUID): Map<UUID, TimelineUser> {
+  private fun harvestCreatedBy(assessmentUuid: UUID, asOf: LocalDateTime?): Map<UUID, TimelineUser> {
     val createdBy = mutableMapOf<UUID, TimelineUser>()
     var pageNumber = 0
     while (true) {
@@ -50,6 +50,7 @@ class TimelineAuthorshipFetcher(
         pageSize = PAGE_SIZE,
       )
       page.timeline.forEach { item ->
+        if (asOf != null && item.timestamp > asOf) return@forEach
         val itemUuid = (item.data[TIMELINE_DATA_ITEM_UUID] as? String)?.let(UUID::fromString) ?: return@forEach
         createdBy[itemUuid] = item.user
       }
@@ -59,7 +60,7 @@ class TimelineAuthorshipFetcher(
     return createdBy
   }
 
-  private fun harvestGoalUpdatedBy(assessmentUuid: UUID): Map<UUID, TimelineUser> {
+  private fun harvestGoalUpdatedBy(assessmentUuid: UUID, asOf: LocalDateTime?): Map<UUID, TimelineUser> {
     data class Latest(val timestamp: LocalDateTime, val user: TimelineUser)
     val latest = mutableMapOf<UUID, Latest>()
     var pageNumber = 0
@@ -71,6 +72,7 @@ class TimelineAuthorshipFetcher(
         pageSize = PAGE_SIZE,
       )
       page.timeline.forEach { item ->
+        if (asOf != null && item.timestamp > asOf) return@forEach
         val customData = item.customData ?: return@forEach
         val goalUuid = (customData[CUSTOM_DATA_GOAL_UUID] as? String)?.let(UUID::fromString) ?: return@forEach
         val current = latest[goalUuid]

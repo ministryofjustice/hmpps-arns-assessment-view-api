@@ -15,11 +15,27 @@ The sync mode calls the Coordinator API to resolve OASys assessment PKs for each
 
 Creator display names are stored from the user name supplied with each AAP timeline creation event at ingestion time. User UUIDs remain the identity keys; display names are labels and are not guaranteed to represent the name used when the action originally occurred. Existing rows remain null until explicitly reprocessed. Incremental sync is not a complete backfill, and populating names on existing immutable snapshots requires a separate backfill decision.
 
-Goals, steps, goal notes and agreements use snapshot-specific row IDs so the current plan and historical snapshots can store the same AAP item independently. The underlying tables retain the AAP UUID in `source_item_id`. Reporting joins continue to use local row IDs; pre-existing IDs are unchanged by the migration but can change when a snapshot is rebuilt. The migration does not restore missing items.
+Goals, steps, goal notes and agreements use snapshot-specific row IDs so the current plan and historical snapshots can store the same AAP item independently. Use `source_item_id` in `goal_vw`, `step_vw`, `plan_agreement_vw` and `free_text_vw` to correlate AAP items across versions. Agreement answer text has no AAP item UUID and its `source_item_id` is null. Reporting joins continue to use local row IDs; pre-existing IDs are unchanged by the migration but can change when a snapshot is rebuilt. The migration does not restore missing items.
 
 For countersign outcomes, snapshot ingestion queries AAP at the original version timestamp, not the later countersign event time. The event time still determines update ordering. Existing snapshots are not automatically repaired: equal-timestamp replays update associations only.
 
 Source-system user IDs and authentication sources are also stored from those timeline actors and exposed in the reporting views as `created_by_source_user_id` and `created_by_auth_source`. Goals additionally expose `updated_by_source_user_id` and `updated_by_auth_source` from the same event used for the existing updater UUID. Source IDs are strings qualified by their authentication source (for example, `OASYS`, `HMPPS_AUTH` or `NOT_SPECIFIED`); they do not replace the AAP UUID keys. Missing source metadata stays null, including on existing rows until reprocessed. The existing sync-boundary reset workflow can repopulate eligible current-state rows, but does not enrich historical snapshots. No automatic historical backfill is performed, and consumer API responses are unchanged. Metadata reflects the stored user details returned by AAP at query time, not necessarily the identity details at the original action time.
+
+## Repairing a historical snapshot
+
+After deploying the new image and migrations, identify an affected row in `sentence_plan_vw` by its **plan UUID** (`id`) and positive **version**. Record its exact `updated_at` as an ISO-8601 UTC instant (including fractional seconds if present). The current state (`version = -1`) is not eligible. Ordinary queue replay and the sync-boundary reset do not perform this repair.
+
+Run the deployed application image as a **separate one-off Kubernetes Job** in the target namespace. Reuse the deployment's service account, environment and secret references, but not its Service selector labels. Keep the image entrypoint; set the following container `args` (replace placeholders). Set `restartPolicy: Never` and `backoffLimit: 0`. Do not add the repair profile or arguments to the running deployment.
+
+```yaml
+args:
+  - --spring.profiles.active=snapshot-repair
+  - --snapshot-repair.plan-id=<plan UUID>
+  - --snapshot-repair.version=<positive version>
+  - --snapshot-repair.expected-updated-at=<UTC instant from updated_at>
+```
+
+The job does not run scheduled sync or consume the coordinator queue. It rebuilds only that snapshot's child rows, preserving the snapshot ID, timestamps, associations, OASys event and deletion flag. It uses the original version time for countersign outcomes and `updated_at` converted back to the ingestion time zone for other events. Use the same time zone as the deployment (the image defaults to `Europe/London`). An unavailable source or a stale target fails the job without replacing data. Review the Job logs and verify the repaired rows using the same snapshot ID in the reporting views. Rerunning the same arguments against unchanged source data is safe; if the stored timestamp has changed, inspect the newer snapshot before deciding whether it still needs repair.
 
 ## Local Development
 

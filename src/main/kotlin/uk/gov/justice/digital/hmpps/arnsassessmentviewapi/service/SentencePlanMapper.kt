@@ -105,26 +105,36 @@ class SentencePlanMapper {
     return plan
   }
 
-  private fun mapIdentifiers(source: AssessmentVersionQueryResult, plan: SentencePlanEntity): List<SentencePlanIdentifierEntity> = source.identifiers.mapNotNull { (aapType, value) ->
+  fun rebuildSnapshotChildren(
+    source: AssessmentVersionQueryResult,
+    snapshot: SentencePlanEntity,
+    authorship: Map<UUID, ItemAuthorship>,
+  ) {
+    snapshot.identifiers.addAll(mapIdentifiers(source, snapshot, stableIds = true))
+    snapshot.agreements.addAll(mapAgreements(source.collections, snapshot, authorship, stableIds = true))
+    snapshot.goals.addAll(mapGoals(source.collections, snapshot, authorship))
+  }
+
+  private fun mapIdentifiers(source: AssessmentVersionQueryResult, plan: SentencePlanEntity, stableIds: Boolean = false): List<SentencePlanIdentifierEntity> = source.identifiers.mapNotNull { (aapType, value) ->
     val entityType = IDENTIFIER_TYPE_BY_AAP[aapType]
     if (entityType == null) {
       log.debug("Dropping unsupported AAP identifier {} for plan {}", aapType, plan.id)
       return@mapNotNull null
     }
     SentencePlanIdentifierEntity(
-      id = UUID.randomUUID(),
+      id = if (stableIds) scopedId(plan.snapshotId, "identifier:${aapType.name}") else UUID.randomUUID(),
       sentencePlan = plan,
       type = entityType,
       value = value,
     )
   }
 
-  private fun mapAgreements(collections: List<Collection>, plan: SentencePlanEntity, authorship: Map<UUID, ItemAuthorship>): List<PlanAgreementEntity> {
+  private fun mapAgreements(collections: List<Collection>, plan: SentencePlanEntity, authorship: Map<UUID, ItemAuthorship>, stableIds: Boolean = false): List<PlanAgreementEntity> {
     val collection = collections.firstOrNull { it.name == COLLECTION_PLAN_AGREEMENTS } ?: return emptyList()
-    return collection.items.mapNotNull { item -> mapAgreement(item, plan, authorship) }
+    return collection.items.mapNotNull { item -> mapAgreement(item, plan, authorship, stableIds) }
   }
 
-  private fun mapAgreement(item: CollectionItem, plan: SentencePlanEntity, authorship: Map<UUID, ItemAuthorship>): PlanAgreementEntity? {
+  private fun mapAgreement(item: CollectionItem, plan: SentencePlanEntity, authorship: Map<UUID, ItemAuthorship>, stableIds: Boolean): PlanAgreementEntity? {
     val statusKey = item.properties.asString("status") ?: run {
       log.warn("Agreement {} missing 'status' property; skipping", item.uuid)
       return null
@@ -152,7 +162,7 @@ class SentencePlanMapper {
       val text = item.answers.asString(answerKey) ?: return@forEach
       agreement.freeTexts.add(
         FreeTextEntity(
-          id = UUID.randomUUID(),
+          id = if (stableIds) scopedId(agreement.id, "answer:$answerKey") else UUID.randomUUID(),
           type = type,
           textLength = text.length,
           textHash = sha256Hex(text),
@@ -323,6 +333,8 @@ class SentencePlanMapper {
     private val log = LoggerFactory.getLogger(SentencePlanMapper::class.java)
 
     // Keep an item's row ID stable within a snapshot without sharing it across snapshots.
-    private fun snapshotItemId(parentId: UUID, itemId: UUID): UUID = UUID.nameUUIDFromBytes("$parentId:$itemId".toByteArray())
+    private fun snapshotItemId(parentId: UUID, itemId: UUID): UUID = scopedId(parentId, itemId.toString())
+
+    private fun scopedId(parentId: UUID, key: String): UUID = UUID.nameUUIDFromBytes("$parentId:$key".toByteArray())
   }
 }

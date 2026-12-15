@@ -1,6 +1,8 @@
 package uk.gov.justice.digital.hmpps.arnsassessmentviewapi.repository
 
+import jakarta.persistence.LockModeType
 import org.springframework.data.jpa.repository.JpaRepository
+import org.springframework.data.jpa.repository.Lock
 import org.springframework.data.jpa.repository.Modifying
 import org.springframework.data.jpa.repository.Query
 import org.springframework.data.repository.query.Param
@@ -64,4 +66,8 @@ interface SentencePlanRepository : JpaRepository<SentencePlanEntity, UUID> {
 
   // one row per (id, version).
   fun findByIdAndVersion(id: UUID, version: Long): Optional<SentencePlanEntity>
+
+  @Lock(LockModeType.PESSIMISTIC_WRITE)
+  @Query("SELECT sp FROM SentencePlanEntity sp WHERE sp.id = :id AND sp.version = :version")
+  fun lockByIdAndVersion(id: UUID, version: Long): SentencePlanEntity?
 }
