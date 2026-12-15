@@ -50,13 +50,40 @@ class AapApiMockServer : WireMockServer(WIREMOCK_PORT) {
     )
   }
 
-  fun stubTimelineQuery(responseBody: String, status: Int = 200, alsoContaining: String? = null) {
-    var request = post(urlEqualTo("/query")).withRequestBody(containing("TimelineQuery"))
-    if (alsoContaining != null) {
-      request = request.withRequestBody(containing(alsoContaining))
-    }
+  fun stubTimelineQuery(responseBody: String, status: Int = 200) {
     stubFor(
-      request
+      post(urlEqualTo("/query"))
+        .withRequestBody(containing("TimelineQuery"))
+        .willReturn(
+          aResponse()
+            .withHeader("Content-Type", "application/json")
+            .withBody(responseBody)
+            .withStatus(status),
+        ),
+    )
+  }
+
+  // A later page of modified-since results, matched on the cursor sent as "after"
+  fun stubModifiedSinceQueryAfter(cursor: String, responseBody: String, status: Int = 200) {
+    stubFor(
+      post(urlEqualTo("/query"))
+        .withRequestBody(containing("GetAssessmentsModifiedSinceQuery"))
+        .withRequestBody(containing(""""after":"$cursor""""))
+        .willReturn(
+          aResponse()
+            .withHeader("Content-Type", "application/json")
+            .withBody(responseBody)
+            .withStatus(status),
+        ),
+    )
+  }
+
+  // A timeline query filtered to one event type, e.g. AssessmentCreatedEvent
+  fun stubTimelineQueryForEvent(eventType: String, responseBody: String, status: Int = 200) {
+    stubFor(
+      post(urlEqualTo("/query"))
+        .withRequestBody(containing("TimelineQuery"))
+        .withRequestBody(containing(""""includeEventTypes":["$eventType"]"""))
         .willReturn(
           aResponse()
             .withHeader("Content-Type", "application/json")

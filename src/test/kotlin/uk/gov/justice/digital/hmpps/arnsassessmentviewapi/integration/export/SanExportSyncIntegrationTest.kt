@@ -4,6 +4,9 @@ import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.node.ArrayNode
 import com.fasterxml.jackson.databind.node.ObjectNode
+import com.github.tomakehurst.wiremock.client.WireMock.containing
+import com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor
+import com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo
 import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.BeforeEach
@@ -23,6 +26,8 @@ import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.integration.wiremock.C
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.integration.wiremock.HmppsAuthApiExtension.Companion.hmppsAuth
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.repository.export.AssessmentExportRepository
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.service.export.SanExportSyncService
+import java.sql.Timestamp
+import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.util.UUID
@@ -172,6 +177,32 @@ class SanExportSyncIntegrationTest : IntegrationTestBase() {
   }
 
   @Test
+  fun `follows the cursor to the next page and keeps the same since`() {
+    val second: ObjectNode = sanAssessment()
+    second.put("assessmentUuid", SECOND_ASSESSMENT_UUID.toString())
+    stubAssociations(ASSESSMENT_UUID, SECOND_ASSESSMENT_UUID)
+    stubModifiedSincePages(sanAssessment(), second)
+
+    syncService.sync()
+
+    assertThat(repository.findAll().map { it.assessmentUuid }).containsExactlyInAnyOrder(ASSESSMENT_UUID, SECOND_ASSESSMENT_UUID)
+    val queries: List<JsonNode> = modifiedSinceRequests()
+    assertThat(queries.map { it.path("after").asText(null) }).containsExactlyInAnyOrder(null, PAGE_2_CURSOR)
+    assertThat(queries.map { it.path("since") }.distinct()).hasSize(1)
+  }
+
+  @Test
+  fun `keeps the existing watermark when a later page fails`() {
+    jdbcTemplate.update("INSERT INTO sync_state (id, last_sync_started_at) VALUES ('san_export', ?)", Timestamp.from(WATERMARK))
+    stubModifiedSincePages(sanAssessment(), null)
+
+    assertThatThrownBy { syncService.sync() }
+
+    val watermark: Timestamp = jdbcTemplate.queryForObject("SELECT last_sync_started_at FROM sync_state WHERE id = 'san_export'", Timestamp::class.java)!!
+    assertThat(watermark.toInstant()).isEqualTo(WATERMARK)
+  }
+
+  @Test
   fun `replaces the LATEST row when the assessment is edited`() {
     stubModifiedSince(sanAssessment())
     syncService.sync()
@@ -226,9 +257,36 @@ class SanExportSyncIntegrationTest : IntegrationTestBase() {
     aapApi.stubModifiedSinceQuery("""{"queries":[{"result":$result}]}""")
   }
 
+  // Page 1 points at page 2. A null second page makes page 2 fail with a 500.
+  private fun stubModifiedSincePages(first: JsonNode, second: JsonNode?) {
+    val page1: ObjectNode = objectMapper.createObjectNode()
+    page1.putArray("assessments").add(first)
+    page1.put("nextCursor", PAGE_2_CURSOR)
+    aapApi.stubModifiedSinceQuery("""{"queries":[{"result":$page1}]}""")
+
+    if (second == null) {
+      aapApi.stubModifiedSinceQueryAfter(PAGE_2_CURSOR, "{}", status = 500)
+      return
+    }
+    val page2: ObjectNode = objectMapper.createObjectNode()
+    page2.putArray("assessments").add(second)
+    page2.putNull("nextCursor")
+    aapApi.stubModifiedSinceQueryAfter(PAGE_2_CURSOR, """{"queries":[{"result":$page2}]}""")
+  }
+
+  private fun stubAssociations(vararg uuids: UUID) {
+    val associations: String = uuids.joinToString(",") { """"$it": {"oasysAssessmentPk": "1000001", "regionPrisonCode": "LDN", "baseVersion": 1}""" }
+    coordinatorApi.stubEntityAssociations("{$associations}")
+  }
+
+  // The GetAssessmentsModifiedSinceQuery sent in each AAP request
+  private fun modifiedSinceRequests(): List<JsonNode> = aapApi
+    .findAll(postRequestedFor(urlEqualTo("/query")).withRequestBody(containing("GetAssessmentsModifiedSinceQuery")))
+    .map { objectMapper.readTree(it.bodyAsString).path("queries").path(0) }
+
   private fun stubUsers(newest: String, created: String) {
     aapApi.stubTimelineQuery(newest)
-    aapApi.stubTimelineQuery(created, alsoContaining = "AssessmentCreatedEvent")
+    aapApi.stubTimelineQueryForEvent("AssessmentCreatedEvent", created)
   }
 
   private fun timeline(vararg items: String): String = """{"queries":[{"result":{"timeline":[${items.joinToString(",")}],"pageInfo":{"pageNumber":0,"totalPages":1}}}]}"""
@@ -244,6 +302,9 @@ class SanExportSyncIntegrationTest : IntegrationTestBase() {
   private companion object {
     val ASSESSMENT_UUID: UUID = UUID.fromString("5f2c1d4e-8a7b-4c3d-9e1f-0a1b2c3d4e5f")
     const val UPDATED_AT = "2026-11-20T14:01:55.000001"
+    val SECOND_ASSESSMENT_UUID: UUID = UUID.fromString("6a3d2e5f-9b8c-4d4e-8f2a-1b2c3d4e5f60")
+    const val PAGE_2_CURSOR = "7b4e3f6a-0c9d-4e5f-9a3b-2c3d4e5f6a71"
+    val WATERMARK: Instant = Instant.parse("2026-12-01T09:00:00Z")
     const val SECOND_VICTIM_UUID = "3d4e5f6a-7b8c-4d9e-8f0a-1b2c3d4e5f6a"
   }
 }

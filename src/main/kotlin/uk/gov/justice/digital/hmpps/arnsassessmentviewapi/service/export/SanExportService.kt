@@ -58,7 +58,7 @@ class SanExportService(
     }
   }
 
-  //Find the SAN timeline event for the created by event
+  // Find the SAN timeline event for the created by event
   private fun createdBy(result: AssessmentVersionQueryResult): TimelineUser? = aapApiClient
     .queryTimeline(result.assessmentUuid, includeEventTypes = setOf(ASSESSMENT_CREATED_EVENT), pageSize = 1)
     .timeline.firstOrNull()?.user
