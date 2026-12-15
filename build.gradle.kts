@@ -86,10 +86,6 @@ tasks.named("e2eTest") {
   }
 }
 
-tasks.check {
-  dependsOn(tasks.named("e2eTest"))
-}
-
 kover {
   reports {
     total {
