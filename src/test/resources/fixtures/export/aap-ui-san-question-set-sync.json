@@ -2,5 +2,8 @@
   "accommodation": [
     { "code": "current_accommodation", "text": "What type of accommodation does %1 currently have?" },
     { "code": "living_with", "text": "Who is %1 living with?" }
+  ],
+  "offence-analysis": [
+    { "code": "offence_analysis_victim_age", "text": "Approximate age" }
   ]
 }

@@ -7,6 +7,7 @@ import org.slf4j.Logger
 import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Component
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.client.dto.AssessmentVersionQueryResult
+import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.client.dto.Collection
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.client.dto.IdentifierType
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.client.dto.MultiValue
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.client.dto.SingleValue
@@ -16,6 +17,7 @@ import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.client.dto.Value
  * Builds the readable assessment JSON from an AAP result.
  *
  * Only answered questions are included.
+ * Repeating groups (e.g. one per victim) go under collections,
  */
 @Component
 class SanExportParser(
@@ -31,8 +33,32 @@ class SanExportParser(
     offender.put("crn", result.identifiers[IdentifierType.CRN])
     offender.put("nomisId", result.identifiers[IdentifierType.NOMIS_ID])
 
-    val questions: ArrayNode = json.putArray("questions")
-    for ((code, value) in result.answers) {
+    addSections(json, result.properties)
+    addQuestions(json, result.answers, questionSet)
+    addCollections(json, result.collections, questionSet)
+    return json
+  }
+
+  // From the <key>_section_complete properties. The key isn't always the section code
+  private fun addSections(parent: ObjectNode, properties: Map<String, Value>) {
+    val sections: ArrayNode = parent.putArray("sections")
+    for ((name, value) in properties) {
+      if (!name.endsWith(SECTION_COMPLETE_SUFFIX)) {
+        continue
+      }
+      if (value !is SingleValue) {
+        log.warn("Skipping section status {}: expected a single value", name)
+        continue
+      }
+      val section: ObjectNode = sections.addObject()
+      section.put("key", name.removeSuffix(SECTION_COMPLETE_SUFFIX))
+      section.put("complete", value.value == "YES")
+    }
+  }
+
+  private fun addQuestions(parent: ObjectNode, answers: Map<String, Value>, questionSet: QuestionSet) {
+    val questions: ArrayNode = parent.putArray("questions")
+    for ((code, value) in answers) {
       val question: Question? = questionSet.questions[code]
       if (question == null) {
         // Still exported with no text, so the answer isn't lost
@@ -48,7 +74,22 @@ class SanExportParser(
         values.add(answer)
       }
     }
-    return json
+  }
+
+  // Items can hold their own collections, so this recurses
+  private fun addCollections(parent: ObjectNode, collections: List<Collection>, questionSet: QuestionSet) {
+    val collectionsNode: ArrayNode = parent.putArray("collections")
+    for (collection in collections) {
+      val collectionNode: ObjectNode = collectionsNode.addObject()
+      collectionNode.put("name", collection.name)
+      val items: ArrayNode = collectionNode.putArray("items")
+      for (item in collection.items) {
+        val itemNode: ObjectNode = items.addObject()
+        itemNode.put("id", item.uuid.toString())
+        addQuestions(itemNode, item.answers, questionSet)
+        addCollections(itemNode, item.collections, questionSet)
+      }
+    }
   }
 
   private fun valuesOf(value: Value): List<String> = when (value) {
@@ -57,6 +98,8 @@ class SanExportParser(
   }
 
   companion object {
+    private const val SECTION_COMPLETE_SUFFIX: String = "_section_complete"
+
     private val log: Logger = LoggerFactory.getLogger(SanExportParser::class.java)
   }
 }

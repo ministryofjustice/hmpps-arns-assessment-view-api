@@ -2,8 +2,10 @@ package uk.gov.justice.digital.hmpps.arnsassessmentviewapi.integration.export
 
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
+import com.fasterxml.jackson.databind.node.ArrayNode
 import com.fasterxml.jackson.databind.node.ObjectNode
 import org.assertj.core.api.Assertions.assertThat
+import org.assertj.core.api.Assertions.assertThatThrownBy
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.extension.ExtendWith
@@ -83,14 +85,62 @@ class SanExportSyncIntegrationTest : IntegrationTestBase() {
           "createdAt": "2026-11-02T09:12:03.123456",
           "updatedAt": "$UPDATED_AT",
           "offender": { "crn": "X123456", "nomisId": "A1234BC" },
+          "sections": [ { "key": "accommodation", "complete": true } ],
           "questions": [
             { "code": "current_accommodation", "section": "accommodation",
               "text": "What type of accommodation does %1 currently have?", "values": ["TEMPORARY"] },
             { "code": "living_with", "section": "accommodation",
               "text": "Who is %1 living with?", "values": ["FAMILY", "PARTNER"] }
+          ],
+          "collections": [
+            { "name": "OFFENCE_ANALYSIS_VICTIM",
+              "items": [
+                { "id": "2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f",
+                  "questions": [
+                    { "code": "offence_analysis_victim_age", "section": "offence-analysis",
+                      "text": "Approximate age", "values": ["AGE_18_TO_24"] }
+                  ],
+                  "collections": [] }
+              ] }
           ]
         }
         """,
+      ),
+    )
+  }
+
+  @Test
+  fun `keeps each victim's answers under their own collection item`() {
+    val assessment: ObjectNode = sanAssessment()
+    val victims: ArrayNode = assessment.path("collections").path(0).path("items") as ArrayNode
+    val second: ObjectNode = victims.path(0).deepCopy()
+    second.put("uuid", SECOND_VICTIM_UUID)
+    (second.path("answers").path("offence_analysis_victim_age") as ObjectNode).put("value", "AGE_65_AND_OVER")
+    victims.add(second)
+    stubModifiedSince(assessment)
+
+    syncService.sync()
+
+    val items: JsonNode = repository.findAll().single().assessment.path("collections").path(0).path("items")
+    assertThat(items.map { it.path("id").asText() to it.path("questions").path(0).path("values").path(0).asText() })
+      .containsExactly(
+        "2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f" to "AGE_18_TO_24",
+        SECOND_VICTIM_UUID to "AGE_65_AND_OVER",
+      )
+  }
+
+  @Test
+  fun `marks a section incomplete unless it is YES`() {
+    val assessment: ObjectNode = sanAssessment()
+    val properties: ObjectNode = assessment.path("properties") as ObjectNode
+    properties.putObject("employment_education_section_complete").put("type", "Single").put("value", "NO")
+    stubModifiedSince(assessment)
+
+    syncService.sync()
+
+    assertThat(repository.findAll().single().assessment.path("sections")).isEqualTo(
+      objectMapper.readTree(
+        """[ { "key": "accommodation", "complete": true }, { "key": "employment_education", "complete": false } ]""",
       ),
     )
   }
@@ -132,6 +182,15 @@ class SanExportSyncIntegrationTest : IntegrationTestBase() {
     assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM sync_state WHERE id = 'san_export'", Int::class.java)).isZero()
   }
 
+  @Test
+  fun `keeps the watermark where it was when AAP sends a malformed response`() {
+    aapApi.stubModifiedSinceQuery("""{"queries":[{"result":{}}]}""")
+
+    assertThatThrownBy { syncService.sync() }.hasMessageContaining("no assessments array")
+
+    assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM sync_state WHERE id = 'san_export'", Int::class.java)).isZero()
+  }
+
   private fun sanAssessment(): ObjectNode = objectMapper.readTree(fixture("aap-san-version-1.json")) as ObjectNode
 
   private fun stubModifiedSince(vararg assessments: JsonNode) {
@@ -146,5 +205,6 @@ class SanExportSyncIntegrationTest : IntegrationTestBase() {
   private companion object {
     val ASSESSMENT_UUID: UUID = UUID.fromString("5f2c1d4e-8a7b-4c3d-9e1f-0a1b2c3d4e5f")
     const val UPDATED_AT = "2026-11-20T14:01:55.000001"
+    const val SECOND_VICTIM_UUID = "3d4e5f6a-7b8c-4d9e-8f0a-1b2c3d4e5f6a"
   }
 }

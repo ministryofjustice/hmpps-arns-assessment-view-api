@@ -75,7 +75,11 @@ class AapApiClient(
       .bodyToMono<String>()
       .block()
       ?: error("Null response from AAP /query")
-    return objectMapper.readTree(body).path("queries").path(0).path("result")
+    val result: JsonNode = objectMapper.readTree(body).path("queries").path(0).path("result")
+    if (!result.path("assessments").isArray) {
+      error("Malformed AAP /query response: no assessments array")
+    }
+    return result
   }
 
   fun querySoftDeletedSince(
