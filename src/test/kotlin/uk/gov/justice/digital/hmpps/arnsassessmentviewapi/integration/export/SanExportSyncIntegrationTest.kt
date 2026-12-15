@@ -60,6 +60,7 @@ class SanExportSyncIntegrationTest : IntegrationTestBase() {
     hmppsAuth.stubGrantToken()
     coordinatorApi.stubEntityAssociations("""{"$ASSESSMENT_UUID": {"oasysAssessmentPk": "1000001", "regionPrisonCode": "LDN", "baseVersion": 1}}""")
     aapUi.stubQuestionSet("strengths-and-needs", "v1.0", fixture("aap-ui-san-question-set-sync.json"))
+    stubUsers(timeline(timelineItem("AssessmentAnswersUpdatedEvent", "OASYS_UPDATER")), timeline(timelineItem("AssessmentCreatedEvent", "OASYS_CREATOR")))
   }
 
   @Test
@@ -84,6 +85,8 @@ class SanExportSyncIntegrationTest : IntegrationTestBase() {
           "state": "LATEST",
           "createdAt": "2026-11-02T09:12:03.123456",
           "updatedAt": "$UPDATED_AT",
+          "createdBy": { "userId": "OASYS_CREATOR", "authSource": "OASYS" },
+          "updatedBy": { "userId": "OASYS_UPDATER", "authSource": "OASYS" },
           "offender": { "crn": "X123456", "nomisId": "A1234BC" },
           "sections": [ { "key": "accommodation", "complete": true } ],
           "questions": [
@@ -146,6 +149,29 @@ class SanExportSyncIntegrationTest : IntegrationTestBase() {
   }
 
   @Test
+  fun `still writes the row with null users when the timeline is empty`() {
+    stubUsers(timeline(), timeline())
+    stubModifiedSince(sanAssessment())
+
+    syncService.sync()
+
+    val assessment: JsonNode = repository.findAll().single().assessment
+    assertThat(assessment.path("createdBy").isNull).isTrue()
+    assertThat(assessment.path("updatedBy").isNull).isTrue()
+  }
+
+  @Test
+  fun `keeps the watermark where it was when the timeline lookup fails`() {
+    aapApi.stubTimelineQuery("{}", status = 500)
+    stubModifiedSince(sanAssessment())
+
+    syncService.sync()
+
+    assertThat(repository.findAll()).isEmpty()
+    assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM sync_state WHERE id = 'san_export'", Int::class.java)).isZero()
+  }
+
+  @Test
   fun `replaces the LATEST row when the assessment is edited`() {
     stubModifiedSince(sanAssessment())
     syncService.sync()
@@ -199,6 +225,19 @@ class SanExportSyncIntegrationTest : IntegrationTestBase() {
     result.putNull("nextCursor")
     aapApi.stubModifiedSinceQuery("""{"queries":[{"result":$result}]}""")
   }
+
+  private fun stubUsers(newest: String, created: String) {
+    aapApi.stubTimelineQuery(newest)
+    aapApi.stubTimelineQuery(created, alsoContaining = "AssessmentCreatedEvent")
+  }
+
+  private fun timeline(vararg items: String): String = """{"queries":[{"result":{"timeline":[${items.joinToString(",")}],"pageInfo":{"pageNumber":0,"totalPages":1}}}]}"""
+
+  private fun timelineItem(event: String, userId: String): String =
+    """
+    {"uuid": "${UUID.randomUUID()}", "timestamp": "2026-11-20T14:01:55", "assessment": "$ASSESSMENT_UUID", "event": "$event",
+     "user": {"id": "${UUID.randomUUID()}", "name": "Some User", "userId": "$userId", "authSource": "OASYS"}}
+    """
 
   private fun fixture(name: String): String = javaClass.getResource("/fixtures/export/$name")!!.readText()
 

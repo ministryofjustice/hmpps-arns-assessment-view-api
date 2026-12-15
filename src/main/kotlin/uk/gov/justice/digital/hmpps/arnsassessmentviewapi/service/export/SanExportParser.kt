@@ -11,6 +11,7 @@ import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.client.dto.Collection
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.client.dto.IdentifierType
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.client.dto.MultiValue
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.client.dto.SingleValue
+import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.client.dto.TimelineUser
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.client.dto.Value
 
 /**
@@ -23,11 +24,20 @@ import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.client.dto.Value
 class SanExportParser(
   private val objectMapper: ObjectMapper,
 ) {
-  fun parse(result: AssessmentVersionQueryResult, questionSet: QuestionSet, state: String): ObjectNode {
+  fun parse(
+    result: AssessmentVersionQueryResult,
+    questionSet: QuestionSet,
+    state: String,
+    createdBy: TimelineUser?,
+    updatedBy: TimelineUser?,
+  ): ObjectNode {
     val json: ObjectNode = objectMapper.createObjectNode()
     json.put("state", state)
     json.put("createdAt", result.createdAt.toString())
     json.put("updatedAt", result.updatedAt.toString())
+
+    addUser(json, "createdBy", createdBy, result)
+    addUser(json, "updatedBy", updatedBy, result)
 
     val offender: ObjectNode = json.putObject("offender")
     offender.put("crn", result.identifiers[IdentifierType.CRN])
@@ -90,6 +100,18 @@ class SanExportParser(
         addCollections(itemNode, item.collections, questionSet)
       }
     }
+  }
+
+  // The source system's user id (OASys, not AAP's internal one)
+  private fun addUser(parent: ObjectNode, field: String, user: TimelineUser?, result: AssessmentVersionQueryResult) {
+    if (user == null) {
+      log.warn("No {} user found on the timeline for assessment {}", field, result.assessmentUuid)
+      parent.putNull(field)
+      return
+    }
+    val node: ObjectNode = parent.putObject(field)
+    node.put("userId", user.userId)
+    node.put("authSource", user.authSource)
   }
 
   private fun valuesOf(value: Value): List<String> = when (value) {

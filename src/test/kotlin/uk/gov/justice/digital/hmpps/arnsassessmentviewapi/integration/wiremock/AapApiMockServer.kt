@@ -50,10 +50,13 @@ class AapApiMockServer : WireMockServer(WIREMOCK_PORT) {
     )
   }
 
-  fun stubTimelineQuery(responseBody: String, status: Int = 200) {
+  fun stubTimelineQuery(responseBody: String, status: Int = 200, alsoContaining: String? = null) {
+    var request = post(urlEqualTo("/query")).withRequestBody(containing("TimelineQuery"))
+    if (alsoContaining != null) {
+      request = request.withRequestBody(containing(alsoContaining))
+    }
     stubFor(
-      post(urlEqualTo("/query"))
-        .withRequestBody(containing("TimelineQuery"))
+      request
         .willReturn(
           aResponse()
             .withHeader("Content-Type", "application/json")
