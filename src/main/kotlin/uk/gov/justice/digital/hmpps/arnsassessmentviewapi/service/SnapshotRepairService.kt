@@ -1,14 +1,17 @@
 package uk.gov.justice.digital.hmpps.arnsassessmentviewapi.service
 
+import org.springframework.data.domain.Limit
 import org.springframework.stereotype.Service
 import org.springframework.transaction.support.TransactionTemplate
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.client.AapApiClient
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.client.historicQueryTimestamp
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.messaging.OasysEvent
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.repository.SentencePlanRepository
+import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.repository.SnapshotRepairCandidate
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneOffset
+import java.util.UUID
 
 @Service
 class SnapshotRepairService(
@@ -18,6 +21,8 @@ class SnapshotRepairService(
   private val timelineAuthorshipFetcher: TimelineAuthorshipFetcher,
   private val transactionTemplate: TransactionTemplate,
 ) {
+  fun discover(afterSnapshotId: UUID?, limit: Int): List<SnapshotRepairCandidate> = sentencePlanRepository.findRepairCandidates(VERSION_CUTOFF_EVENT_NAMES, afterSnapshotId, Limit.of(limit))
+
   fun preview(target: SnapshotRepairTarget, fingerprint: SnapshotRepairFingerprint): SnapshotRepairEntry = SnapshotRepairEntry(target, inspect(target, fingerprint, approved = null))
 
   fun apply(approved: SnapshotRepairEntry, fingerprint: SnapshotRepairFingerprint): Boolean = inspect(approved.target, fingerprint, approved).changes.isNotEmpty()
@@ -105,6 +110,7 @@ class SnapshotRepairService(
 
   private companion object {
     const val STALE_TARGET = "Snapshot changed; run a fresh dry-run after checking the target"
+    val VERSION_CUTOFF_EVENT_NAMES = OasysEvent.entries.filter { it.usesVersionCutoff() }.map { it.name }.toSet()
   }
 }
 

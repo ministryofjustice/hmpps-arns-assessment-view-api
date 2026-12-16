@@ -86,6 +86,42 @@ class SnapshotIngestIntegrationTest : IntegrationTestBase() {
     hmppsAuth.stubGrantToken()
   }
 
+  @Test
+  fun `repair discovery pages eligible stored snapshots by snapshot UUID`() {
+    val storedAt = Instant.parse("2026-04-03T02:01:00.123456Z")
+    fun snapshot(order: Int, version: Long, event: OasysEvent?) = SentencePlanEntity(
+      snapshotId = UUID(0, order.toLong()),
+      id = PLAN_ID,
+      version = version,
+      updatedAt = storedAt,
+      createdAt = storedAt,
+      oasysEvent = event?.name,
+    )
+    val awaitingDouble = snapshot(1, 15, OasysEvent.AWAITING_DOUBLE_COUNTERSIGN)
+    val countersigned = snapshot(3, 10, OasysEvent.COUNTERSIGNED)
+    val doubleCountersigned = snapshot(4, 17, OasysEvent.DOUBLE_COUNTERSIGNED).apply { deleted = true }
+    val rejected = snapshot(6, 12, OasysEvent.REJECTED)
+    repository.saveAll(
+      listOf(
+        rejected,
+        snapshot(2, 20, OasysEvent.AWAITING_COUNTERSIGN),
+        doubleCountersigned,
+        snapshot(5, SentencePlanEntity.CURRENT_VERSION, OasysEvent.COUNTERSIGNED),
+        awaitingDouble,
+        snapshot(7, 21, null),
+        countersigned,
+      ),
+    )
+
+    val first = snapshotRepairService.discover(null, 2)
+    assertThat(first.map { it.snapshotId }).containsExactly(awaitingDouble.snapshotId, countersigned.snapshotId)
+    assertThat(first.map { it.planId to it.version }).containsExactly(PLAN_ID to 15L, PLAN_ID to 10L)
+    assertThat(first.map { it.updatedAt }).containsExactly(storedAt, storedAt)
+    val second = snapshotRepairService.discover(first.last().snapshotId, 2)
+    assertThat(second.map { it.snapshotId }).containsExactly(doubleCountersigned.snapshotId, rejected.snapshotId)
+    assertThat(snapshotRepairService.discover(second.last().snapshotId, 2)).isEmpty()
+  }
+
   // ingestVersion reads the existing row outside the transaction that mutates it, so the entity
   // arrives detached. Clearing its lazy collections threw LazyInitializationException and sent
   // every update-shaped event to the DLQ, while CREATED events (existing == null) passed.

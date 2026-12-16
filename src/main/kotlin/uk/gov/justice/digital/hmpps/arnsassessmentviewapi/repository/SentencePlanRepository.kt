@@ -1,6 +1,7 @@
 package uk.gov.justice.digital.hmpps.arnsassessmentviewapi.repository
 
 import jakarta.persistence.LockModeType
+import org.springframework.data.domain.Limit
 import org.springframework.data.jpa.repository.JpaRepository
 import org.springframework.data.jpa.repository.Lock
 import org.springframework.data.jpa.repository.Modifying
@@ -67,7 +68,25 @@ interface SentencePlanRepository : JpaRepository<SentencePlanEntity, UUID> {
   // one row per (id, version).
   fun findByIdAndVersion(id: UUID, version: Long): Optional<SentencePlanEntity>
 
+  @Query(
+    """
+      SELECT sp.snapshotId AS snapshotId, sp.id AS planId, sp.version AS version, sp.updatedAt AS updatedAt
+      FROM SentencePlanEntity sp
+      WHERE sp.version > 0 AND sp.oasysEvent IN :events
+        AND (:afterSnapshotId IS NULL OR sp.snapshotId > :afterSnapshotId)
+      ORDER BY sp.snapshotId
+    """,
+  )
+  fun findRepairCandidates(events: Set<String>, afterSnapshotId: UUID?, limit: Limit): List<SnapshotRepairCandidate>
+
   @Lock(LockModeType.PESSIMISTIC_WRITE)
   @Query("SELECT sp FROM SentencePlanEntity sp WHERE sp.id = :id AND sp.version = :version")
   fun lockByIdAndVersion(id: UUID, version: Long): SentencePlanEntity?
+}
+
+interface SnapshotRepairCandidate {
+  val snapshotId: UUID
+  val planId: UUID
+  val version: Long
+  val updatedAt: Instant
 }
