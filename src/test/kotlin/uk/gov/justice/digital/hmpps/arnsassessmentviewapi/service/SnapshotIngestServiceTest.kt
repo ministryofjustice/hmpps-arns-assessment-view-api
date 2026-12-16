@@ -4,10 +4,12 @@ import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.CsvSource
 import org.junit.jupiter.params.provider.EnumSource
 import org.junit.jupiter.params.provider.ValueSource
 import org.mockito.kotlin.any
 import org.mockito.kotlin.eq
+import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyNoInteractions
@@ -19,7 +21,11 @@ import org.springframework.transaction.support.TransactionCallback
 import org.springframework.transaction.support.TransactionTemplate
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.client.AapApiClient
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.entity.SentencePlanEntity
+import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.fixtures.agreementItem
+import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.fixtures.agreementsCollection
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.fixtures.assessment
+import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.fixtures.goalItem
+import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.fixtures.goalsCollection
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.messaging.AssociationPayload
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.messaging.CoordinatorEvent
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.messaging.DeleteFlagUpdatePayload
@@ -200,6 +206,61 @@ class SnapshotIngestServiceTest {
     if (existing != null) verify(sentencePlanRepository).saveAndFlush(existing)
     verify(sentencePlanRepository).save(mapped)
     verifyNoMoreInteractions(sentencePlanRepository)
+  }
+
+  @ParameterizedTest
+  @CsvSource("true, true", "true, false", "false, true", "false, false")
+  fun `snapshot written during AAP lookup wins without replacing its content`(initiallyExists: Boolean, sameTimestamp: Boolean) {
+    val event = versionEvent()
+    val payload = event.message as VersionPayload
+    val existing = snapshot(event).apply { updatedAt = updatedAt.minusSeconds(1) }.takeIf { initiallyExists }
+    val agreement = agreementItem(notes = "Stored agreement note")
+    val goal = goalItem(title = "Stored goal")
+    val stored = assessment(event.entityUuid, collections = listOf(agreementsCollection(listOf(agreement)), goalsCollection(listOf(goal))))
+    val creator = ItemAuthorship(createdBy = UUID.randomUUID(), updatedBy = null)
+    val locked = SentencePlanMapper().toEntity(stored, payload, null, mapOf(agreement.uuid to creator, goal.uuid to creator)).apply {
+      if (!sameTimestamp) updatedAt = updatedAt.plusSeconds(1)
+      deleted = true
+      oasysEvent = OasysEvent.COUNTERSIGNED.name
+      oasysPk = "old-pk"
+      regionCode = "OLD"
+    }
+    val identifier = locked.identifiers.single()
+    val storedAgreement = locked.agreements.single()
+    val storedGoal = locked.goals.single()
+    val updatedAt = locked.updatedAt
+    val createdAt = locked.createdAt
+    val lastSyncedAt = locked.lastSyncedAt
+    val source = assessment(event.entityUuid)
+    whenever(sentencePlanRepository.findByIdAndVersion(event.entityUuid, payload.version)).thenReturn(Optional.ofNullable(existing))
+    whenever(aapApiClient.queryAt(event.entityUuid, payload.incrementedAt)).thenReturn(source)
+    whenever(timelineAuthorshipFetcher.fetchIfNeeded(source, payload.incrementedAt.plusNanos(999_000))).thenReturn(emptyMap())
+    whenever(sentencePlanRepository.lockByIdAndVersion(event.entityUuid, payload.version)).thenReturn(locked)
+    whenever(transactionTemplate.execute<Boolean>(any())).thenAnswer {
+      it.getArgument<TransactionCallback<Boolean>>(0).doInTransaction(mock())
+    }
+
+    service.ingestVersion(event, payload)
+
+    inOrder(sentencePlanRepository, aapApiClient, timelineAuthorshipFetcher).apply {
+      verify(sentencePlanRepository).findByIdAndVersion(event.entityUuid, payload.version)
+      verify(aapApiClient).queryAt(event.entityUuid, payload.incrementedAt)
+      verify(timelineAuthorshipFetcher).fetchIfNeeded(source, payload.incrementedAt.plusNanos(999_000))
+      verify(sentencePlanRepository).lockByIdAndVersion(event.entityUuid, payload.version)
+    }
+    verifyNoMoreInteractions(sentencePlanRepository)
+    verifyNoInteractions(mapper)
+    assertThat(locked.identifiers).containsExactly(identifier)
+    assertThat(locked.agreements).containsExactly(storedAgreement)
+    assertThat(locked.goals).containsExactly(storedGoal)
+    assertThat(locked.updatedAt).isEqualTo(updatedAt)
+    assertThat(locked.createdAt).isEqualTo(createdAt)
+    assertThat(locked.lastSyncedAt).isEqualTo(lastSyncedAt)
+    assertThat(locked.version).isEqualTo(payload.version)
+    assertThat(locked.deleted).isTrue()
+    assertThat(locked.oasysEvent).isEqualTo(OasysEvent.COUNTERSIGNED.name)
+    assertThat(locked.oasysPk).isEqualTo(if (sameTimestamp) payload.association.oasysAssessmentPk else "old-pk")
+    assertThat(locked.regionCode).isEqualTo(if (sameTimestamp) payload.association.regionPrisonCode else "OLD")
   }
 
   @ParameterizedTest

@@ -486,6 +486,65 @@ class SnapshotIngestIntegrationTest : IntegrationTestBase() {
   }
 
   @Test
+  fun `repair requires exact approval for distinct legacy agreement details regardless of row order`() {
+    val countersigned = payload(FIRST_SEEN).copy(oasysEvent = OasysEvent.COUNTERSIGNED)
+    aapApi.stubAssessmentVersionQuery(
+      versionQueryResponse("aap-query-1.json").replace(
+        "\"notes\":",
+        """|"details_no":{"type":"Single","value":"First detail"},
+           |"details_could_not_answer":{"type":"Single","value":"Second detail"},"notes":
+        """.trimMargin(),
+      ),
+    )
+    aapApi.stubTimelineQuery(loadFixture("aap-timeline-1.json"))
+    snapshotIngestService.ingestVersion(event(FIRST_SEEN), countersigned)
+
+    val agreementId = jdbcTemplate.queryForObject("SELECT id FROM plan_agreement", UUID::class.java)!!
+    val agreementSourceId = jdbcTemplate.queryForObject("SELECT source_item_id FROM plan_agreement", UUID::class.java)!!
+    fun seedLegacyDetails(details: List<String>) {
+      jdbcTemplate.update("DELETE FROM free_text WHERE plan_agreement_id = ? AND type = 'AGREEMENT_DETAILS'", agreementId)
+      details.forEachIndexed { index, text ->
+        jdbcTemplate.update(
+          """
+          INSERT INTO free_text (id, type, text_length, text, plan_agreement_id, created_by_user_id, created_at, agreement_answer_key)
+          SELECT ?, 'AGREEMENT_DETAILS', ?, ?, id, created_by_user_id, created_at, NULL
+          FROM plan_agreement WHERE id = ?
+          """.trimIndent(),
+          UUID(0, index.toLong()),
+          text.length,
+          text,
+          agreementId,
+        )
+      }
+    }
+
+    val target = SnapshotRepairTarget(PLAN_ID, VERSION, FIRST_SEEN.atZone(ZoneId.systemDefault()).toInstant())
+    val fingerprint = SnapshotRepairFingerprint(Base64.getEncoder().encodeToString(ByteArray(32)))
+    val details = listOf("First detail", "Second detail")
+    seedLegacyDetails(details)
+    val first = snapshotRepairService.preview(target, fingerprint)
+    val removals = first.proposal.changes.filter { it.operation == RepairOperation.REMOVE }.map { it.item }
+    val parent = "agreement/$agreementSourceId"
+    assertThat(removals).containsExactly("$parent/legacy-details/1", "$parent/legacy-details/2")
+    assertThat(first.proposal.changes.filter { it.operation == RepairOperation.ADD }.map { it.item })
+      .containsExactly("$parent/answer/details_could_not_answer", "$parent/answer/details_no")
+
+    // Reinsert in the opposite order, also swapping which local row ID holds each detail.
+    seedLegacyDetails(details.reversed())
+    val second = snapshotRepairService.preview(target, fingerprint)
+    assertThat(second).isEqualTo(first)
+    val beforeRepair = childRows()
+    for (approval in listOf(emptyList(), removals.take(1), removals + "$parent/legacy-details/3")) {
+      assertThat(assertThrows<IllegalStateException> { snapshotRepairService.apply(second.copy(approvedRemovals = approval), fingerprint) })
+        .hasMessageContaining("explicitly approved")
+      assertThat(childRows()).isEqualTo(beforeRepair)
+    }
+
+    assertThat(snapshotRepairService.apply(second.copy(approvedRemovals = removals), fingerprint)).isTrue()
+    assertThat(snapshotRepairService.preview(target, fingerprint).proposal.changes).isEmpty()
+  }
+
+  @Test
   fun `current and signed snapshots keep separate copies of the same AAP items`() {
     val source = loadFixture("aap-query-1.json")
     aapApi.stubModifiedSinceQuery(source)
