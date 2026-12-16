@@ -5,19 +5,28 @@ import org.springframework.context.annotation.Configuration
 import org.springframework.scheduling.annotation.SchedulingConfigurer
 import org.springframework.scheduling.config.ScheduledTaskRegistrar
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.service.SentencePlanSyncService
+import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.service.export.SanExportSyncService
 import java.time.Duration
 
 @Configuration
 class SchedulingConfig(
   private val appProperties: AppProperties,
   private val sentencePlanSyncService: SentencePlanSyncService,
+  private val sanExportSyncService: SanExportSyncService,
 ) : SchedulingConfigurer {
   override fun configureTasks(taskRegistrar: ScheduledTaskRegistrar) {
+    val interval = Duration.ofMinutes(appProperties.sync.intervalMinutes)
+    if (appProperties.sanExportSync.enabled) {
+      log.info("SAN export sync scheduler is ENABLED (interval={})", interval)
+      taskRegistrar.addFixedDelayTask(sanExportSyncService::sync, interval)
+    } else {
+      log.info("SAN export sync scheduler is DISABLED (app.san-export-sync.enabled=false)")
+    }
+
     if (!appProperties.sync.enabled) {
       log.info("Sentence plan sync scheduler is DISABLED (app.sync.enabled=false)")
       return
     }
-    val interval = Duration.ofMinutes(appProperties.sync.intervalMinutes)
     log.info("Sentence plan sync scheduler is ENABLED (interval={})", interval)
     taskRegistrar.addFixedDelayTask(sentencePlanSyncService::sync, interval)
   }
