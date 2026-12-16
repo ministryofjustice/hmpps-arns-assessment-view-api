@@ -8,13 +8,8 @@ import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.client.historicQueryTi
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.entity.SentencePlanEntity
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.messaging.CoordinatorEvent
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.messaging.DeleteFlagUpdatePayload
-import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.messaging.OasysEvent
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.messaging.VersionPayload
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.repository.SentencePlanRepository
-import java.time.Instant
-import java.time.LocalDateTime
-import java.time.ZoneOffset
-import java.util.UUID
 
 @Service
 class SnapshotIngestService(
@@ -57,7 +52,7 @@ class SnapshotIngestService(
       return
     }
 
-    val contentAsOf = contentAsOf(payload.oasysEvent, payload.version, payload.incrementedAt)
+    val contentAsOf = if (payload.oasysEvent.usesVersionCutoff()) versionCutoff(payload.version) else payload.incrementedAt
     val assessment = aapApiClient.queryAt(envelope.entityUuid, contentAsOf) ?: run {
       log.warn("AAP returned no assessment for {} @ {}; skipping", envelope.entityUuid, contentAsOf)
       return
@@ -90,30 +85,6 @@ class SnapshotIngestService(
     )
   }
 
-  fun repairSnapshot(id: UUID, version: Long, expectedUpdatedAt: Instant, originalIncrementedAt: LocalDateTime? = null) {
-    require(version > 0) { "Repair requires a positive historical snapshot version" }
-    val target = sentencePlanRepository.findByIdAndVersion(id, version).orElseThrow {
-      IllegalStateException("Snapshot $id@$version does not exist")
-    }
-    check(target.updatedAt == expectedUpdatedAt) { "Snapshot $id@$version has a different updated_at; inspect it before retrying" }
-    val event = OasysEvent.entries.firstOrNull { it.name == target.oasysEvent }
-    checkNotNull(event) { "Snapshot $id@$version has no recognized OASys event; cannot determine historical AAP time" }
-    val asOf = contentAsOf(event, version, originalIncrementedAt)
-    val assessment = checkNotNull(aapApiClient.queryAt(id, asOf)) { "AAP returned no assessment for $id at $asOf; nothing was changed" }
-    check(assessment.assessmentUuid == id) { "AAP returned a different assessment for $id at $asOf; nothing was changed" }
-    val authorship = timelineAuthorshipFetcher.fetchIfNeeded(assessment, historicQueryTimestamp(asOf))
-
-    transactionTemplate.executeWithoutResult {
-      val snapshot = sentencePlanRepository.lockByIdAndVersion(id, version)
-      check(snapshot != null && snapshot.snapshotId == target.snapshotId && snapshot.updatedAt == expectedUpdatedAt && snapshot.oasysEvent == target.oasysEvent) {
-        "Snapshot $id@$version changed during AAP lookup; inspect it before retrying"
-      }
-      clearChildren(snapshot)
-      mapper.rebuildSnapshotChildren(assessment, snapshot, authorship)
-    }
-    log.info("Repaired snapshot {} for {}@{} using AAP as of {}", target.snapshotId, id, version, asOf)
-  }
-
   private fun clearChildren(snapshot: SentencePlanEntity) {
     snapshot.identifiers.clear()
     snapshot.agreements.clear()
@@ -121,15 +92,6 @@ class SnapshotIngestService(
 
     // Delete old children before inserting replacements with the same keys.
     sentencePlanRepository.saveAndFlush(snapshot)
-  }
-
-  private fun contentAsOf(event: OasysEvent, version: Long, eventTime: LocalDateTime?): LocalDateTime = when (event) {
-    OasysEvent.AWAITING_DOUBLE_COUNTERSIGN,
-    OasysEvent.COUNTERSIGNED,
-    OasysEvent.DOUBLE_COUNTERSIGNED,
-    OasysEvent.REJECTED,
-    -> LocalDateTime.ofInstant(Instant.ofEpochMilli(version), ZoneOffset.UTC)
-    else -> requireNotNull(eventTime) { "Repair of a $event snapshot requires --snapshot-repair.original-incremented-at from the Coordinator event" }
   }
 
   fun applyDeleteFlagUpdate(envelope: CoordinatorEvent, payload: DeleteFlagUpdatePayload) {

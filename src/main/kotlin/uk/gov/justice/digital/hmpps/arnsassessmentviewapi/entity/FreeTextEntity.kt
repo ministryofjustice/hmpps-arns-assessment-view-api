@@ -21,6 +21,9 @@ class FreeTextEntity(
   @Column(name = "source_item_id")
   val sourceItemId: UUID? = null,
 
+  @Column(name = "agreement_answer_key")
+  val agreementAnswerKey: String? = null,
+
   @Enumerated(EnumType.STRING)
   @Column(nullable = false)
   val type: FreeTextType,

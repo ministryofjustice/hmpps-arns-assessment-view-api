@@ -31,12 +31,18 @@ import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.messaging.EventType
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.messaging.OasysEvent
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.messaging.VersionPayload
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.repository.SentencePlanRepository
+import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.service.RepairCutoffSource
+import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.service.RepairOperation
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.service.SentencePlanSyncService
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.service.SnapshotIngestService
+import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.service.SnapshotRepairFingerprint
+import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.service.SnapshotRepairService
+import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.service.SnapshotRepairTarget
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.ZoneOffset
+import java.util.Base64
 import java.util.UUID
 
 @ExtendWith(AapApiExtension::class, CoordinatorApiExtension::class)
@@ -55,6 +61,9 @@ class SnapshotIngestIntegrationTest : IntegrationTestBase() {
 
   @Autowired
   private lateinit var snapshotIngestService: SnapshotIngestService
+
+  @Autowired
+  private lateinit var snapshotRepairService: SnapshotRepairService
 
   @Autowired
   private lateinit var sentencePlanSyncService: SentencePlanSyncService
@@ -336,10 +345,10 @@ class SnapshotIngestIntegrationTest : IntegrationTestBase() {
     fun signedQuery() = post(urlEqualTo("/query"))
       .withRequestBody(matchingJsonPath("$.queries[0].timestamp", equalTo(signedAt.plusNanos(999_000).toString())))
       .atPriority(1)
-    fun stubSignedVersion(fixture: String) {
+    fun stubSignedVersion(fixture: String, edit: (String) -> String = { it }) {
       aapApi.stubFor(
         signedQuery().willReturn(
-          aResponse().withHeader("Content-Type", "application/json").withBody(versionQueryResponse(fixture)),
+          aResponse().withHeader("Content-Type", "application/json").withBody(edit(versionQueryResponse(fixture))),
         ),
       )
     }
@@ -358,20 +367,55 @@ class SnapshotIngestIntegrationTest : IntegrationTestBase() {
     val damaged = planWithGoal(VERSION)
     assertThat(damaged["title"]).isEqualTo("Secure steady employment")
     val beforeRepair = childRows()
+    val target = SnapshotRepairTarget(PLAN_ID, VERSION, storedTimestamp)
+    val fingerprint = SnapshotRepairFingerprint(Base64.getEncoder().encodeToString(ByteArray(32)))
     aapApi.stubFor(signedQuery().willReturn(aResponse().withStatus(404)))
 
     assertThrows<IllegalStateException> {
-      snapshotIngestService.repairSnapshot(PLAN_ID, VERSION, storedTimestamp)
+      snapshotRepairService.preview(target, fingerprint)
     }
     assertThat(snapshotRow()).isEqualTo(metadata)
     assertThat(childRows()).isEqualTo(beforeRepair)
 
-    stubSignedVersion("aap-query-1.json")
+    fun stubHistorical(title: String = "Find stable accommodation") {
+      stubSignedVersion("aap-query-1.json") {
+        it.replace("X000001", "X999999")
+          .replace("Find stable accommodation", title)
+          .replace("\"2026-01-01T10:00:00\"", "\"2026-01-01T10:00:00.0000007\"")
+      }
+    }
+    stubHistorical()
     aapApi.stubTimelineQuery(loadFixture("aap-timeline-1.json").replace("2026-01-02T11:00:00", countersignedAt.toString()))
 
-    snapshotIngestService.repairSnapshot(PLAN_ID, VERSION, storedTimestamp)
+    val preview = snapshotRepairService.preview(target, fingerprint)
+    assertThat(preview.proposal.cutoffSource).isEqualTo(RepairCutoffSource.VERSION)
+    assertThat(objectMapper.writeValueAsString(preview))
+      .doesNotContain("Find stable accommodation", "Agreement note", "goal.creator", "Goal Creator", "X999999")
+    val removals = preview.proposal.changes.filter { it.operation == RepairOperation.REMOVE }.map { it.item }
+    assertThat(removals).contains(
+      "agreement/00000001-dddd-dddd-dddd-000000000099",
+      "goal/00000001-aaaa-aaaa-aaaa-000000000099",
+    )
+    assertThat(childRows()).isEqualTo(beforeRepair)
+    assertThat(assertThrows<IllegalStateException> { snapshotRepairService.apply(preview, fingerprint) })
+      .hasMessageContaining("explicitly approved")
+    assertThat(childRows()).isEqualTo(beforeRepair)
+
+    val approved = preview.copy(approvedRemovals = removals)
+    stubSignedVersion("aap-query-1.json") { it.replace("2026-06-01", "2026-06-01Tinvalid") }
+    assertThat(assertThrows<IllegalStateException> { snapshotRepairService.apply(approved, fingerprint) })
+      .hasMessageContaining("Invalid target_date")
+    assertThat(childRows()).isEqualTo(beforeRepair)
+
+    stubHistorical("Same item, different content")
+    assertThat(assertThrows<IllegalStateException> { snapshotRepairService.apply(approved, fingerprint) })
+      .hasMessageContaining("Proposal changed")
+    assertThat(childRows()).isEqualTo(beforeRepair)
+    stubHistorical()
+    assertThat(snapshotRepairService.apply(approved, fingerprint)).isTrue()
 
     assertThat(snapshotRow()).isEqualTo(metadata)
+    assertThat(childRows()["sentence_plan_identifier"]).isEqualTo(beforeRepair["sentence_plan_identifier"])
     assertThat(planWithGoal(SentencePlanEntity.CURRENT_VERSION)).isEqualTo(current)
     transactionTemplate.execute {
       val repaired = repository.findByIdAndVersion(PLAN_ID, VERSION).orElseThrow()
@@ -385,12 +429,24 @@ class SnapshotIngestIntegrationTest : IntegrationTestBase() {
     }
 
     val repairedRows = childRows()
-    snapshotIngestService.repairSnapshot(PLAN_ID, VERSION, storedTimestamp)
+    assertThat(assertThrows<IllegalStateException> { snapshotRepairService.apply(approved, fingerprint) })
+      .hasMessageContaining("Proposal changed")
+    assertThat(childRows()).isEqualTo(repairedRows)
+    val secondPreview = snapshotRepairService.preview(target, fingerprint)
+    assertThat(secondPreview.proposal.changes).isEmpty()
+    assertThat(snapshotRepairService.apply(secondPreview, fingerprint)).isFalse()
     assertThat(snapshotRow()).isEqualTo(metadata)
     val rerunRows = childRows()
     repairedRows.forEach { (table, rows) ->
       assertThat(rerunRows.getValue(table)).containsExactlyInAnyOrderElementsOf(rows)
     }
+
+    stubHistorical("Updated title for the same AAP goal")
+    val update = snapshotRepairService.preview(target, fingerprint)
+    assertThat(update.proposal.changes.map { it.operation }).containsExactly(RepairOperation.UPDATE)
+    assertThat(snapshotRepairService.apply(update, fingerprint)).isTrue()
+    assertThat(planWithGoal(VERSION)["title"]).isEqualTo("Updated title for the same AAP goal")
+    assertThat(snapshotRow()).isEqualTo(metadata)
   }
 
   @Test

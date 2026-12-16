@@ -31,9 +31,9 @@ import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.ZoneOffset
+import java.util.Base64
 import java.util.Optional
 import java.util.UUID
-import java.util.function.Consumer
 
 class SnapshotIngestServiceTest {
 
@@ -50,6 +50,8 @@ class SnapshotIngestServiceTest {
     timelineAuthorshipFetcher,
     transactionTemplate,
   )
+  private val repair = SnapshotRepairService(aapApiClient, sentencePlanRepository, SentencePlanMapper(), timelineAuthorshipFetcher, transactionTemplate)
+  private val fingerprint = SnapshotRepairFingerprint(Base64.getEncoder().encodeToString(ByteArray(32)))
 
   @ParameterizedTest
   @ValueSource(ints = [0, 1])
@@ -111,15 +113,15 @@ class SnapshotIngestServiceTest {
     whenever(sentencePlanRepository.lockByIdAndVersion(event.entityUuid, payload.version)).thenReturn(target)
     whenever(aapApiClient.queryAt(event.entityUuid, original)).thenReturn(source)
     whenever(timelineAuthorshipFetcher.fetchIfNeeded(source, authorshipCutoff)).thenReturn(authorship)
-    whenever(transactionTemplate.executeWithoutResult(any())).thenAnswer { invocation ->
-      invocation.getArgument<Consumer<TransactionStatus>>(0).accept(mock())
-    }
+    executeRepairTransaction()
 
-    service.repairSnapshot(event.entityUuid, payload.version, stored, original)
+    val entry = repair.preview(SnapshotRepairTarget(event.entityUuid, payload.version, stored, original), fingerprint)
 
     verify(aapApiClient).queryAt(event.entityUuid, original)
     verify(timelineAuthorshipFetcher).fetchIfNeeded(source, authorshipCutoff)
-    verify(mapper).rebuildSnapshotChildren(source, target, authorship)
+    assertThat(entry.proposal.requestedCutoff).isEqualTo(original)
+    assertThat(entry.proposal.effectiveCutoff).isEqualTo(authorshipCutoff)
+    assertThat(entry.proposal.cutoffSource).isEqualTo(RepairCutoffSource.COORDINATOR_EVENT)
   }
 
   @Test
@@ -129,11 +131,11 @@ class SnapshotIngestServiceTest {
     val target = snapshot(event)
     whenever(sentencePlanRepository.findByIdAndVersion(event.entityUuid, payload.version)).thenReturn(Optional.of(target))
 
-    val error = assertThrows<IllegalArgumentException> {
-      service.repairSnapshot(event.entityUuid, payload.version, target.updatedAt)
+    val error = assertThrows<SnapshotRepairRejected> {
+      repair.preview(SnapshotRepairTarget(event.entityUuid, payload.version, target.updatedAt), fingerprint)
     }
 
-    assertThat(error).hasMessageContaining("--snapshot-repair.original-incremented-at")
+    assertThat(error).hasMessageContaining("originalIncrementedAt")
     verifyNoInteractions(aapApiClient, timelineAuthorshipFetcher, mapper, transactionTemplate)
   }
 
@@ -142,24 +144,30 @@ class SnapshotIngestServiceTest {
     val event = versionEvent()
     val payload = event.message as VersionPayload
     val target = snapshot(event)
-    val newer = snapshot(event).apply { updatedAt = updatedAt.plusSeconds(1) }
+    val stored = target.updatedAt
     val source = assessment(event.entityUuid)
     whenever(sentencePlanRepository.findByIdAndVersion(event.entityUuid, payload.version)).thenReturn(Optional.of(target))
     whenever(aapApiClient.queryAt(event.entityUuid, payload.incrementedAt)).thenReturn(source)
-    whenever(sentencePlanRepository.lockByIdAndVersion(event.entityUuid, payload.version)).thenReturn(newer)
-    whenever(transactionTemplate.executeWithoutResult(any())).thenAnswer { invocation ->
-      invocation.getArgument<Consumer<TransactionStatus>>(0).accept(mock())
+    whenever(sentencePlanRepository.lockByIdAndVersion(event.entityUuid, payload.version)).thenAnswer {
+      target.apply { updatedAt = stored.plusSeconds(1) }
+    }
+    executeRepairTransaction()
+
+    val error = assertThrows<SnapshotRepairRejected> {
+      repair.preview(SnapshotRepairTarget(event.entityUuid, payload.version, stored, payload.incrementedAt), fingerprint)
     }
 
-    val error = assertThrows<IllegalStateException> {
-      service.repairSnapshot(event.entityUuid, payload.version, target.updatedAt, payload.incrementedAt)
-    }
-
-    assertThat(error).hasMessageContaining("changed during AAP lookup")
+    assertThat(error).hasMessageContaining("Snapshot changed")
     verify(sentencePlanRepository).findByIdAndVersion(event.entityUuid, payload.version)
     verify(sentencePlanRepository).lockByIdAndVersion(event.entityUuid, payload.version)
     verifyNoMoreInteractions(sentencePlanRepository)
     verifyNoInteractions(mapper)
+  }
+
+  private fun executeRepairTransaction() {
+    whenever(transactionTemplate.execute<SnapshotRepairProposal>(any())).thenAnswer {
+      it.getArgument<TransactionCallback<SnapshotRepairProposal>>(0).doInTransaction(mock())
+    }
   }
 
   @ParameterizedTest
