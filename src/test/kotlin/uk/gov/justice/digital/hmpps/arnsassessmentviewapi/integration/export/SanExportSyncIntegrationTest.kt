@@ -91,26 +91,19 @@ class SanExportSyncIntegrationTest : IntegrationTestBase() {
           "state": "LATEST",
           "createdAt": "2026-11-02T09:12:03.123456",
           "updatedAt": "$UPDATED_AT",
+          "pathway": null,
           "createdBy": { "userId": "OASYS_CREATOR", "authSource": "OASYS" },
           "updatedBy": { "userId": "OASYS_UPDATER", "authSource": "OASYS" },
-          "offender": { "crn": "X123456", "nomisId": "A1234BC" },
+          "offender": { "crn": "X123456", "nomisId": "A1234BC", "pnc": null },
           "sections": [ { "key": "accommodation", "complete": true } ],
           "questions": [
-            { "code": "current_accommodation", "section": "accommodation",
+            { "code": "current_accommodation", "section": "accommodation", "collection": null, "itemId": null,
               "text": "What type of accommodation does %1 currently have?", "values": ["TEMPORARY"] },
-            { "code": "living_with", "section": "accommodation",
-              "text": "Who is %1 living with?", "values": ["FAMILY", "PARTNER"] }
-          ],
-          "collections": [
-            { "name": "OFFENCE_ANALYSIS_VICTIM",
-              "items": [
-                { "id": "2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f",
-                  "questions": [
-                    { "code": "offence_analysis_victim_age", "section": "offence-analysis",
-                      "text": "Approximate age", "values": ["AGE_18_TO_24"] }
-                  ],
-                  "collections": [] }
-              ] }
+            { "code": "living_with", "section": "accommodation", "collection": null, "itemId": null,
+              "text": "Who is %1 living with?", "values": ["FAMILY", "PARTNER"] },
+            { "code": "offence_analysis_victim_age", "section": "offence-analysis",
+              "collection": "OFFENCE_ANALYSIS_VICTIM", "itemId": "2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f",
+              "text": "Approximate age", "values": ["AGE_18_TO_24"] }
           ]
         }
         """,
@@ -119,7 +112,7 @@ class SanExportSyncIntegrationTest : IntegrationTestBase() {
   }
 
   @Test
-  fun `keeps each victim's answers under their own collection item`() {
+  fun `tags each victim's answers with their own collection item`() {
     val assessment: ObjectNode = sanAssessment()
     val victims: ArrayNode = assessment.path("collections").path(0).path("items") as ArrayNode
     val second: ObjectNode = victims.path(0).deepCopy()
@@ -130,8 +123,9 @@ class SanExportSyncIntegrationTest : IntegrationTestBase() {
 
     syncService.sync()
 
-    val items: JsonNode = repository.findAll().single().assessment.path("collections").path(0).path("items")
-    assertThat(items.map { it.path("id").asText() to it.path("questions").path(0).path("values").path(0).asText() })
+    val victimAnswers: List<JsonNode> = repository.findAll().single().assessment.path("questions")
+      .filter { it.path("collection").asText() == "OFFENCE_ANALYSIS_VICTIM" }
+    assertThat(victimAnswers.map { it.path("itemId").asText() to it.path("values").path(0).asText() })
       .containsExactly(
         "2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f" to "AGE_18_TO_24",
         SECOND_VICTIM_UUID to "AGE_65_AND_OVER",
@@ -215,7 +209,7 @@ class SanExportSyncIntegrationTest : IntegrationTestBase() {
 
     val row: AssessmentExportEntity = repository.findAll().single()
     assertThat(row.assessment.path("state").asText()).isEqualTo("SOFT_DELETED")
-    assertThat(row.assessment.path("questions")).hasSize(2)
+    assertThat(row.assessment.path("questions")).hasSize(3)
   }
 
   @Test
@@ -234,7 +228,7 @@ class SanExportSyncIntegrationTest : IntegrationTestBase() {
 
     val row: AssessmentExportEntity = repository.findAll().single()
     assertThat(row.assessment.path("state").asText()).isEqualTo("LATEST")
-    assertThat(row.assessment.path("questions").map { it.path("code").asText() }).containsExactly("current_accommodation")
+    assertThat(row.assessment.path("questions").map { it.path("code").asText() }).containsExactly("current_accommodation", "offence_analysis_victim_age")
     assertThat(row.versionTimestamp).isEqualTo(LocalDateTime.parse("2026-11-10T10:00:00").atZone(ZoneId.systemDefault()).toInstant())
     assertThat(row.oasysSetPk).isEqualTo(999L)
   }
@@ -295,6 +289,17 @@ class SanExportSyncIntegrationTest : IntegrationTestBase() {
     assertThatThrownBy { syncService.sync() }
 
     assertThat(jdbcTemplate.queryForObject("SELECT count(*) FROM sync_state WHERE id = 'san_export'", Int::class.java)).isZero()
+  }
+
+  @Test
+  fun `takes the pathway from the SAN_ASSESSMENT_TYPE property`() {
+    val assessment: ObjectNode = sanAssessment()
+    (assessment.path("properties") as ObjectNode).putObject("SAN_ASSESSMENT_TYPE").put("type", "Single").put("value", "CUSTODY")
+    stubModifiedSince(assessment)
+
+    syncService.sync()
+
+    assertThat(repository.findAll().single().assessment.path("pathway").asText()).isEqualTo("CUSTODY")
   }
 
   @Test

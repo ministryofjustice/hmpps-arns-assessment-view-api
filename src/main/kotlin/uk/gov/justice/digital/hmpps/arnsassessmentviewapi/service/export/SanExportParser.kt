@@ -17,8 +17,7 @@ import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.client.dto.Value
 /**
  * Builds the readable assessment JSON from an AAP result.
  *
- * Only answered questions are included.
- * Repeating groups (e.g. one per victim) go under collections,
+ * Only answered questions are included  in one flat list.
  */
 @Component
 class SanExportParser(
@@ -35,6 +34,7 @@ class SanExportParser(
     json.put("state", state)
     json.put("createdAt", result.createdAt.toString())
     json.put("updatedAt", result.updatedAt.toString())
+    json.put("pathway", pathwayOf(result.properties))
 
     addUser(json, "createdBy", createdBy, result)
     addUser(json, "updatedBy", updatedBy, result)
@@ -42,10 +42,13 @@ class SanExportParser(
     val offender: ObjectNode = json.putObject("offender")
     offender.put("crn", result.identifiers[IdentifierType.CRN])
     offender.put("nomisId", result.identifiers[IdentifierType.NOMIS_ID])
+    // No source for this yet, but it's in the design
+    offender.putNull("pnc")
 
     addSections(json, result.properties)
-    addQuestions(json, result.answers, questionSet)
-    addCollections(json, result.collections, questionSet)
+    val questions: ArrayNode = json.putArray("questions")
+    addQuestions(questions, result.answers, questionSet, null, null)
+    addCollections(questions, result.collections, questionSet)
     return json
   }
 
@@ -66,8 +69,13 @@ class SanExportParser(
     }
   }
 
-  private fun addQuestions(parent: ObjectNode, answers: Map<String, Value>, questionSet: QuestionSet) {
-    val questions: ArrayNode = parent.putArray("questions")
+  private fun addQuestions(
+    questions: ArrayNode,
+    answers: Map<String, Value>,
+    questionSet: QuestionSet,
+    collection: String?,
+    itemId: String?,
+  ) {
     for ((code, value) in answers) {
       val question: Question? = questionSet.questions[code]
       if (question == null) {
@@ -79,6 +87,8 @@ class SanExportParser(
       node.put("code", code)
       node.put("section", question?.section)
       node.put("text", question?.text)
+      node.put("collection", collection)
+      node.put("itemId", itemId)
       val values: ArrayNode = node.putArray("values")
       for (answer in valuesOf(value)) {
         values.add(answer)
@@ -87,19 +97,26 @@ class SanExportParser(
   }
 
   // Items can hold their own collections, so this recurses
-  private fun addCollections(parent: ObjectNode, collections: List<Collection>, questionSet: QuestionSet) {
-    val collectionsNode: ArrayNode = parent.putArray("collections")
+  private fun addCollections(questions: ArrayNode, collections: List<Collection>, questionSet: QuestionSet) {
     for (collection in collections) {
-      val collectionNode: ObjectNode = collectionsNode.addObject()
-      collectionNode.put("name", collection.name)
-      val items: ArrayNode = collectionNode.putArray("items")
       for (item in collection.items) {
-        val itemNode: ObjectNode = items.addObject()
-        itemNode.put("id", item.uuid.toString())
-        addQuestions(itemNode, item.answers, questionSet)
-        addCollections(itemNode, item.collections, questionSet)
+        addQuestions(questions, item.answers, questionSet, collection.name, item.uuid.toString())
+        addCollections(questions, item.collections, questionSet)
       }
     }
+  }
+
+  // COMMUNITY or CUSTODY,
+  private fun pathwayOf(properties: Map<String, Value>): String? {
+    val value: Value? = properties[PATHWAY_PROPERTY]
+    if (value == null) {
+      return null
+    }
+    if (value !is SingleValue) {
+      log.warn("Ignoring {}: expected a single value", PATHWAY_PROPERTY)
+      return null
+    }
+    return value.value
   }
 
   // The source system's user id (OASys, not AAP's internal one)
@@ -121,6 +138,7 @@ class SanExportParser(
 
   companion object {
     private const val SECTION_COMPLETE_SUFFIX: String = "_section_complete"
+    private const val PATHWAY_PROPERTY: String = "SAN_ASSESSMENT_TYPE"
 
     private val log: Logger = LoggerFactory.getLogger(SanExportParser::class.java)
   }
