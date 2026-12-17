@@ -8,6 +8,17 @@ plugins {
 // Pinned for CVE fixes
 ext["postgresql.version"] = "42.7.15"
 
+sourceSets {
+  create("e2eTest") {
+    compileClasspath += sourceSets["main"].output + sourceSets["test"].output
+    runtimeClasspath += sourceSets["main"].output + sourceSets["test"].output
+  }
+}
+
+configurations.named("e2eTestImplementation") {
+  extendsFrom(configurations.testImplementation.get())
+}
+
 dependencies {
   implementation("uk.gov.justice.service.hmpps:hmpps-kotlin-spring-boot-starter:3.1.0")
   implementation("uk.gov.justice.service.hmpps:hmpps-sqs-spring-boot-starter:7.6.0")
@@ -41,6 +52,7 @@ tasks {
 
   test {
     exclude("**/integration/**")
+    exclude("**/src/integrationTest/**")
   }
 
   register<Test>("integrationTest") {
@@ -52,6 +64,25 @@ tasks {
 
   named("check") {
     dependsOn("integrationTest")
+  }
+}
+
+tasks.register<Test>("e2eTest") {
+  description = "Runs end-to-end tests."
+  group = "verification"
+
+  testClassesDirs = sourceSets["e2eTest"].output.classesDirs
+  classpath = sourceSets["e2eTest"].runtimeClasspath
+
+  // Optional: Force tests to run even if outputs haven't changed
+  outputs.upToDateWhen { false }
+
+  useJUnitPlatform()
+}
+
+tasks.named("e2eTest") {
+  onlyIf {
+    !gradle.startParameter.taskNames.any { it.contains("koverHtmlReport") }
   }
 }
 

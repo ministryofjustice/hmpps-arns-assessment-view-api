@@ -63,6 +63,36 @@ class AapApiMockServer : WireMockServer(WIREMOCK_PORT) {
     )
   }
 
+  // A later page of modified-since results, matched on the cursor sent as "after"
+  fun stubModifiedSinceQueryAfter(cursor: String, responseBody: String, status: Int = 200) {
+    stubFor(
+      post(urlEqualTo("/query"))
+        .withRequestBody(containing("GetAssessmentsModifiedSinceQuery"))
+        .withRequestBody(containing(""""after":"$cursor""""))
+        .willReturn(
+          aResponse()
+            .withHeader("Content-Type", "application/json")
+            .withBody(responseBody)
+            .withStatus(status),
+        ),
+    )
+  }
+
+  // A timeline query filtered to one event type, e.g. AssessmentCreatedEvent
+  fun stubTimelineQueryForEvent(eventType: String, responseBody: String, status: Int = 200) {
+    stubFor(
+      post(urlEqualTo("/query"))
+        .withRequestBody(containing("TimelineQuery"))
+        .withRequestBody(containing(""""includeEventTypes":["$eventType"]"""))
+        .willReturn(
+          aResponse()
+            .withHeader("Content-Type", "application/json")
+            .withBody(responseBody)
+            .withStatus(status),
+        ),
+    )
+  }
+
   fun stubSoftDeletedSinceQuery(responseBody: String, status: Int = 200) {
     stubFor(
       post(urlEqualTo("/query"))
