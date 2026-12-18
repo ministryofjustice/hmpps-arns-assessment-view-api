@@ -5,7 +5,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties
 @ConfigurationProperties(prefix = "app")
 data class AppProperties(
   val services: Services,
-  val sync: Sync,
+  val sentencePlanSync: SentencePlanSync,
   val sanExportSync: SanExportSync,
 ) {
   data class Services(
@@ -17,7 +17,7 @@ data class AppProperties(
     data class Endpoint(val baseUrl: String)
   }
 
-  data class Sync(
+  data class SentencePlanSync(
     val enabled: Boolean,
     val intervalMinutes: Long,
   )

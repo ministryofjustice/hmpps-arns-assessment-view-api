@@ -124,9 +124,9 @@ app:
       base-url: ${AAP_UI_BASE_URL}
   coordinator-event-listener:
     enabled: ${COORDINATOR_EVENT_LISTENER_ENABLED:false}
-  sync:
-    enabled: ${SYNC_ENABLED:false}
-    interval-minutes: ${SYNC_INTERVAL_MINUTES:5}
+  sentence-plan-sync:
+    enabled: ${SENTENCE_PLAN_SYNC_ENABLED:false}
+    interval-minutes: ${SENTENCE_PLAN_SYNC_INTERVAL_MINUTES:5}
   # Off until the AAP UI question endpoint exists: every export needs question text from it
   san-export-sync:
     enabled: ${SAN_EXPORT_SYNC_ENABLED:false}
