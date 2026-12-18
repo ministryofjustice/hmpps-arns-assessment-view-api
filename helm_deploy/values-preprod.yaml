@@ -13,6 +13,7 @@ generic-service:
     AAP_UI_BASE_URL: "https://arns-assessment-platform-preprod.hmpps.service.justice.gov.uk"
     SYNC_ENABLED: "true"
     SYNC_INTERVAL_MINUTES: 5
+    SAN_EXPORT_SYNC_INTERVAL_MINUTES: 5
     SPRING_PROFILES_ACTIVE: "coordinator-queue"
     COORDINATOR_EVENT_LISTENER_ENABLED: "true"
 

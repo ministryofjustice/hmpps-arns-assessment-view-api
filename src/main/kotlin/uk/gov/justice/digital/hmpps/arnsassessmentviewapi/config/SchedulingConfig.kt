@@ -15,10 +15,10 @@ class SchedulingConfig(
   private val sanExportSyncService: SanExportSyncService,
 ) : SchedulingConfigurer {
   override fun configureTasks(taskRegistrar: ScheduledTaskRegistrar) {
-    val interval = Duration.ofMinutes(appProperties.sync.intervalMinutes)
     if (appProperties.sanExportSync.enabled) {
-      log.info("SAN export sync scheduler is ENABLED (interval={})", interval)
-      taskRegistrar.addFixedDelayTask(sanExportSyncService::sync, interval)
+      val sanInterval = Duration.ofMinutes(appProperties.sanExportSync.intervalMinutes)
+      log.info("SAN export sync scheduler is ENABLED (interval={})", sanInterval)
+      taskRegistrar.addFixedDelayTask(sanExportSyncService::sync, sanInterval)
     } else {
       log.info("SAN export sync scheduler is DISABLED (app.san-export-sync.enabled=false)")
     }
@@ -27,6 +27,7 @@ class SchedulingConfig(
       log.info("Sentence plan sync scheduler is DISABLED (app.sync.enabled=false)")
       return
     }
+    val interval = Duration.ofMinutes(appProperties.sync.intervalMinutes)
     log.info("Sentence plan sync scheduler is ENABLED (interval={})", interval)
     taskRegistrar.addFixedDelayTask(sentencePlanSyncService::sync, interval)
   }

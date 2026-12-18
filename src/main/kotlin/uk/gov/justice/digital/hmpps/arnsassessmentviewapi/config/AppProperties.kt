@@ -22,8 +22,8 @@ data class AppProperties(
     val intervalMinutes: Long,
   )
 
-  // Runs on the same interval as the sentence plan sync
   data class SanExportSync(
     val enabled: Boolean,
+    val intervalMinutes: Long,
   )
 }
