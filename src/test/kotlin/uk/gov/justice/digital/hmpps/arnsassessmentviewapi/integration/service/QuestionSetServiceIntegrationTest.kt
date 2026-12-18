@@ -168,11 +168,31 @@ class QuestionSetServiceIntegrationTest : IntegrationTestBase() {
   }
 
   @Test
+  fun `keeps the first wording of a question whose text depends on earlier answers`() {
+    aapUi.stubQuestionSet(
+      "strengths-and-needs",
+      "v1.0",
+      """
+      {"drug-use":[{"code":"drugs_reasons_for_use","text":[
+        {"when":"missingText"},
+        {"when":"anyDrugUsedInLastSixMonths","text":"Why does %1 use drugs?"},
+        {"when":"not anyDrugUsedInLastSixMonths","text":"Why did %1 use drugs?"}
+      ]}]}
+      """,
+    )
+
+    val questionSet = newService().getQuestionSet(AssessmentType.SAN, "v1.0")
+
+    assertThat(questionSet.questions["drugs_reasons_for_use"]!!.text).isEqualTo("Why does %1 use drugs?")
+    assertThat(questionRepository.findAll().single().questionText).isEqualTo("Why does %1 use drugs?")
+  }
+
+  @Test
   fun `skips entries missing a code or text`() {
     aapUi.stubQuestionSet(
       "strengths-and-needs",
       "v1.0",
-      """{"drug-use":[{"code":"drug_use","text":"Has %1 ever misused drugs?"},{"code":"drug_use_details"},{"text":"No code"}]}""",
+      """{"drug-use":[{"code":"drug_use","text":"Has %1 ever misused drugs?"},{"code":"drug_use_details"},{"text":"No code"},{"code":"blank","text":" "},{"code":"no_variants","text":[]},{"code":"object","text":{}}]}""",
     )
 
     val questionSet = newService().getQuestionSet(AssessmentType.SAN, "v1.0")
