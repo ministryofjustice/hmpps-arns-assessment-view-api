@@ -4,11 +4,13 @@ import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.CsvSource
+import org.junit.jupiter.params.provider.EnumSource
 import org.junit.jupiter.params.provider.ValueSource
 import org.mockito.kotlin.any
 import org.mockito.kotlin.eq
+import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
-import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.verifyNoMoreInteractions
@@ -19,7 +21,11 @@ import org.springframework.transaction.support.TransactionCallback
 import org.springframework.transaction.support.TransactionTemplate
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.client.AapApiClient
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.entity.SentencePlanEntity
+import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.fixtures.agreementItem
+import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.fixtures.agreementsCollection
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.fixtures.assessment
+import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.fixtures.goalItem
+import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.fixtures.goalsCollection
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.messaging.AssociationPayload
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.messaging.CoordinatorEvent
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.messaging.DeleteFlagUpdatePayload
@@ -27,7 +33,11 @@ import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.messaging.EventType
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.messaging.OasysEvent
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.messaging.VersionPayload
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.repository.SentencePlanRepository
+import java.time.Instant
 import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.ZoneOffset
+import java.util.Base64
 import java.util.Optional
 import java.util.UUID
 
@@ -46,6 +56,8 @@ class SnapshotIngestServiceTest {
     timelineAuthorshipFetcher,
     transactionTemplate,
   )
+  private val repair = SnapshotRepairService(aapApiClient, sentencePlanRepository, SentencePlanMapper(), timelineAuthorshipFetcher, transactionTemplate)
+  private val fingerprint = SnapshotRepairFingerprint(Base64.getEncoder().encodeToString(ByteArray(32)))
 
   @ParameterizedTest
   @ValueSource(ints = [0, 1])
@@ -93,18 +105,91 @@ class SnapshotIngestServiceTest {
     verifyNoInteractions(aapApiClient, timelineAuthorshipFetcher, mapper, transactionTemplate)
   }
 
+  @Test
+  fun `non-countersign repair queries the original event time even in a daylight saving gap`() {
+    val event = versionEvent()
+    val payload = event.message as VersionPayload
+    val original = LocalDateTime.parse("2026-03-29T01:30:00")
+    val stored = original.atZone(ZoneId.of("Europe/London")).toInstant()
+    val target = snapshot(event).apply { updatedAt = stored }
+    val source = assessment(event.entityUuid)
+    val authorshipCutoff = original.plusNanos(999_000)
+    val authorship = emptyMap<UUID, ItemAuthorship>()
+    whenever(sentencePlanRepository.findByIdAndVersion(event.entityUuid, payload.version)).thenReturn(Optional.of(target))
+    whenever(sentencePlanRepository.lockByIdAndVersion(event.entityUuid, payload.version)).thenReturn(target)
+    whenever(aapApiClient.queryAt(event.entityUuid, original)).thenReturn(source)
+    whenever(timelineAuthorshipFetcher.fetchIfNeeded(source, authorshipCutoff)).thenReturn(authorship)
+    executeRepairTransaction()
+
+    val entry = repair.preview(SnapshotRepairTarget(event.entityUuid, payload.version, stored, original), fingerprint)
+
+    verify(aapApiClient).queryAt(event.entityUuid, original)
+    verify(timelineAuthorshipFetcher).fetchIfNeeded(source, authorshipCutoff)
+    assertThat(entry.proposal.requestedCutoff).isEqualTo(original)
+    assertThat(entry.proposal.effectiveCutoff).isEqualTo(authorshipCutoff)
+    assertThat(entry.proposal.cutoffSource).isEqualTo(RepairCutoffSource.COORDINATOR_EVENT)
+  }
+
+  @Test
+  fun `non-countersign repair refuses to guess the original event timestamp`() {
+    val event = versionEvent()
+    val payload = event.message as VersionPayload
+    val target = snapshot(event)
+    whenever(sentencePlanRepository.findByIdAndVersion(event.entityUuid, payload.version)).thenReturn(Optional.of(target))
+
+    val error = assertThrows<SnapshotRepairRejected> {
+      repair.preview(SnapshotRepairTarget(event.entityUuid, payload.version, target.updatedAt), fingerprint)
+    }
+
+    assertThat(error).hasMessageContaining("originalIncrementedAt")
+    verifyNoInteractions(aapApiClient, timelineAuthorshipFetcher, mapper, transactionTemplate)
+  }
+
+  @Test
+  fun `repair refuses to write after a newer event wins during source lookup`() {
+    val event = versionEvent()
+    val payload = event.message as VersionPayload
+    val target = snapshot(event)
+    val stored = target.updatedAt
+    val source = assessment(event.entityUuid)
+    whenever(sentencePlanRepository.findByIdAndVersion(event.entityUuid, payload.version)).thenReturn(Optional.of(target))
+    whenever(aapApiClient.queryAt(event.entityUuid, payload.incrementedAt)).thenReturn(source)
+    whenever(sentencePlanRepository.lockByIdAndVersion(event.entityUuid, payload.version)).thenAnswer {
+      target.apply { updatedAt = stored.plusSeconds(1) }
+    }
+    executeRepairTransaction()
+
+    val error = assertThrows<SnapshotRepairRejected> {
+      repair.preview(SnapshotRepairTarget(event.entityUuid, payload.version, stored, payload.incrementedAt), fingerprint)
+    }
+
+    assertThat(error).hasMessageContaining("Snapshot changed")
+    verify(sentencePlanRepository).findByIdAndVersion(event.entityUuid, payload.version)
+    verify(sentencePlanRepository).lockByIdAndVersion(event.entityUuid, payload.version)
+    verifyNoMoreInteractions(sentencePlanRepository)
+    verifyNoInteractions(mapper)
+  }
+
+  private fun executeRepairTransaction() {
+    whenever(transactionTemplate.execute<SnapshotRepairProposal>(any())).thenAnswer {
+      it.getArgument<TransactionCallback<SnapshotRepairProposal>>(0).doInTransaction(mock())
+    }
+  }
+
   @ParameterizedTest
   @ValueSource(booleans = [true, false])
   fun `newer events and missing snapshots ingest assessment content`(hasExisting: Boolean) {
     val event = versionEvent()
     val payload = event.message as VersionPayload
     val existing = if (hasExisting) snapshot(event).apply { updatedAt = updatedAt.minusSeconds(1) } else null
+    val authorshipCutoff = payload.incrementedAt.plusNanos(999_000)
     val source = assessment(event.entityUuid)
     val authorship = emptyMap<UUID, ItemAuthorship>()
     val mapped = snapshot(event)
     whenever(sentencePlanRepository.findByIdAndVersion(event.entityUuid, payload.version)).thenReturn(Optional.ofNullable(existing))
+    whenever(sentencePlanRepository.lockByIdAndVersion(event.entityUuid, payload.version)).thenReturn(existing)
     whenever(aapApiClient.queryAt(event.entityUuid, payload.incrementedAt)).thenReturn(source)
-    whenever(timelineAuthorshipFetcher.fetchIfNeeded(source)).thenReturn(authorship)
+    whenever(timelineAuthorshipFetcher.fetchIfNeeded(source, authorshipCutoff)).thenReturn(authorship)
     whenever(mapper.toEntity(source, payload, existing, authorship)).thenReturn(mapped)
     whenever(transactionTemplate.execute<Any?>(any())).thenAnswer { invocation ->
       @Suppress("UNCHECKED_CAST")
@@ -114,12 +199,95 @@ class SnapshotIngestServiceTest {
     service.ingestVersion(event, payload)
 
     verify(aapApiClient).queryAt(event.entityUuid, payload.incrementedAt)
-    verify(timelineAuthorshipFetcher).fetchIfNeeded(source)
+    verify(timelineAuthorshipFetcher).fetchIfNeeded(source, authorshipCutoff)
     verify(mapper).toEntity(source, payload, existing, authorship)
-    verify(sentencePlanRepository, times(2)).findByIdAndVersion(event.entityUuid, payload.version)
+    verify(sentencePlanRepository).findByIdAndVersion(event.entityUuid, payload.version)
+    verify(sentencePlanRepository).lockByIdAndVersion(event.entityUuid, payload.version)
     if (existing != null) verify(sentencePlanRepository).saveAndFlush(existing)
     verify(sentencePlanRepository).save(mapped)
     verifyNoMoreInteractions(sentencePlanRepository)
+  }
+
+  @ParameterizedTest
+  @CsvSource("true, true", "true, false", "false, true", "false, false")
+  fun `snapshot written during AAP lookup wins without replacing its content`(initiallyExists: Boolean, sameTimestamp: Boolean) {
+    val event = versionEvent()
+    val payload = event.message as VersionPayload
+    val existing = snapshot(event).apply { updatedAt = updatedAt.minusSeconds(1) }.takeIf { initiallyExists }
+    val agreement = agreementItem(notes = "Stored agreement note")
+    val goal = goalItem(title = "Stored goal")
+    val stored = assessment(event.entityUuid, collections = listOf(agreementsCollection(listOf(agreement)), goalsCollection(listOf(goal))))
+    val creator = ItemAuthorship(createdBy = UUID.randomUUID(), updatedBy = null)
+    val locked = SentencePlanMapper().toEntity(stored, payload, null, mapOf(agreement.uuid to creator, goal.uuid to creator)).apply {
+      if (!sameTimestamp) updatedAt = updatedAt.plusSeconds(1)
+      deleted = true
+      oasysEvent = OasysEvent.COUNTERSIGNED.name
+      oasysPk = "old-pk"
+      regionCode = "OLD"
+    }
+    val identifier = locked.identifiers.single()
+    val storedAgreement = locked.agreements.single()
+    val storedGoal = locked.goals.single()
+    val updatedAt = locked.updatedAt
+    val createdAt = locked.createdAt
+    val lastSyncedAt = locked.lastSyncedAt
+    val source = assessment(event.entityUuid)
+    whenever(sentencePlanRepository.findByIdAndVersion(event.entityUuid, payload.version)).thenReturn(Optional.ofNullable(existing))
+    whenever(aapApiClient.queryAt(event.entityUuid, payload.incrementedAt)).thenReturn(source)
+    whenever(timelineAuthorshipFetcher.fetchIfNeeded(source, payload.incrementedAt.plusNanos(999_000))).thenReturn(emptyMap())
+    whenever(sentencePlanRepository.lockByIdAndVersion(event.entityUuid, payload.version)).thenReturn(locked)
+    whenever(transactionTemplate.execute<Boolean>(any())).thenAnswer {
+      it.getArgument<TransactionCallback<Boolean>>(0).doInTransaction(mock())
+    }
+
+    service.ingestVersion(event, payload)
+
+    inOrder(sentencePlanRepository, aapApiClient, timelineAuthorshipFetcher).apply {
+      verify(sentencePlanRepository).findByIdAndVersion(event.entityUuid, payload.version)
+      verify(aapApiClient).queryAt(event.entityUuid, payload.incrementedAt)
+      verify(timelineAuthorshipFetcher).fetchIfNeeded(source, payload.incrementedAt.plusNanos(999_000))
+      verify(sentencePlanRepository).lockByIdAndVersion(event.entityUuid, payload.version)
+    }
+    verifyNoMoreInteractions(sentencePlanRepository)
+    verifyNoInteractions(mapper)
+    assertThat(locked.identifiers).containsExactly(identifier)
+    assertThat(locked.agreements).containsExactly(storedAgreement)
+    assertThat(locked.goals).containsExactly(storedGoal)
+    assertThat(locked.updatedAt).isEqualTo(updatedAt)
+    assertThat(locked.createdAt).isEqualTo(createdAt)
+    assertThat(locked.lastSyncedAt).isEqualTo(lastSyncedAt)
+    assertThat(locked.version).isEqualTo(payload.version)
+    assertThat(locked.deleted).isTrue()
+    assertThat(locked.oasysEvent).isEqualTo(OasysEvent.COUNTERSIGNED.name)
+    assertThat(locked.oasysPk).isEqualTo(if (sameTimestamp) payload.association.oasysAssessmentPk else "old-pk")
+    assertThat(locked.regionCode).isEqualTo(if (sameTimestamp) payload.association.regionPrisonCode else "OLD")
+  }
+
+  @ParameterizedTest
+  @EnumSource(value = OasysEvent::class, names = ["AWAITING_DOUBLE_COUNTERSIGN", "COUNTERSIGNED", "DOUBLE_COUNTERSIGNED", "REJECTED"])
+  fun `countersign outcomes query the original version timestamp`(outcome: OasysEvent) {
+    val event = versionEvent()
+    val payload = (event.message as VersionPayload).copy(oasysEvent = outcome)
+    val versionTime = LocalDateTime.ofInstant(Instant.ofEpochMilli(payload.version), ZoneOffset.UTC)
+    val authorshipCutoff = versionTime.plusNanos(999_000)
+    val source = assessment(event.entityUuid)
+    val authorship = emptyMap<UUID, ItemAuthorship>()
+    val mapped = snapshot(event)
+    whenever(sentencePlanRepository.findByIdAndVersion(event.entityUuid, payload.version)).thenReturn(Optional.empty())
+    whenever(aapApiClient.queryAt(event.entityUuid, versionTime)).thenReturn(source)
+    whenever(timelineAuthorshipFetcher.fetchIfNeeded(source, authorshipCutoff)).thenReturn(authorship)
+    whenever(mapper.toEntity(source, payload, null, authorship)).thenReturn(mapped)
+    whenever(transactionTemplate.execute<Any?>(any())).thenAnswer { invocation ->
+      @Suppress("UNCHECKED_CAST")
+      (invocation.arguments[0] as TransactionCallback<Any?>).doInTransaction(mock<TransactionStatus>())
+    }
+
+    service.ingestVersion(event, payload)
+
+    verify(aapApiClient).queryAt(event.entityUuid, versionTime)
+    verify(timelineAuthorshipFetcher).fetchIfNeeded(source, authorshipCutoff)
+    verify(mapper).toEntity(source, payload, null, authorship)
+    verify(sentencePlanRepository).save(mapped)
   }
 
   @Test
@@ -211,6 +379,7 @@ class SnapshotIngestServiceTest {
       createdAt = payload.incrementedAt.toInstant(),
       updatedAt = payload.incrementedAt.toInstant(),
       version = payload.version,
+      oasysEvent = payload.oasysEvent.name,
       oasysPk = "old-pk",
       regionCode = "OLD",
     )

@@ -93,11 +93,11 @@ class SentencePlanSyncIntegrationTest : IntegrationTestBase() {
       assertThat(plan.agreements.single().createdByAuthSource).isNull()
       assertThat(plan.agreements.single().freeTexts.single().createdBySourceUserId).isNull()
       assertThat(plan.agreements.single().freeTexts.single().createdByAuthSource).isNull()
-      assertViewSource("goal_vw", GOAL_ID, null, null)
-      assertViewSource("goal_vw", GOAL_ID, null, null, prefix = "updated")
-      assertViewSource("step_vw", STEP_ID, null, null)
-      assertViewSource("free_text_vw", NOTE_ID, null, null)
-      assertViewSource("plan_agreement_vw", AGREEMENT_ID, null, null)
+      assertViewSource("goal_vw", goal.id, null, null)
+      assertViewSource("goal_vw", goal.id, null, null, prefix = "updated")
+      assertViewSource("step_vw", goal.steps.single().id, null, null)
+      assertViewSource("free_text_vw", goal.freeTexts.single().id, null, null)
+      assertViewSource("plan_agreement_vw", plan.agreements.single().id, null, null)
     }
   }
 
@@ -152,19 +152,23 @@ class SentencePlanSyncIntegrationTest : IntegrationTestBase() {
       assertThat(agreement.freeTexts.single().createdBySourceUserId).isEqualTo("agreement.creator")
       assertThat(agreement.freeTexts.single().createdByAuthSource).isEqualTo("FUTURE_IDENTITY_PROVIDER")
 
-      assertThat(viewName("goal_vw", GOAL_ID)).isEqualTo("Goal Creator")
-      assertThat(viewName("step_vw", STEP_ID)).isEqualTo("Step Creator")
-      assertThat(viewName("free_text_vw", NOTE_ID)).isEqualTo("Note Creator")
-      assertThat(viewName("plan_agreement_vw", AGREEMENT_ID)).isEqualTo("Agreement Creator")
-      assertViewSource("goal_vw", GOAL_ID, "goal.creator", "HMPPS_AUTH")
-      assertViewSource("goal_vw", GOAL_ID, "goal.updater", "NOT_SPECIFIED", prefix = "updated")
-      assertViewSource("step_vw", STEP_ID, "12345", "OASYS")
-      assertViewSource("free_text_vw", NOTE_ID, "note.creator", "HMPPS_AUTH")
+      assertThat(goal.sourceItemId).isEqualTo(GOAL_ID)
+      assertThat(goal.steps.single().sourceItemId).isEqualTo(STEP_ID)
+      assertThat(goal.freeTexts.single().sourceItemId).isEqualTo(NOTE_ID)
+      assertThat(agreement.sourceItemId).isEqualTo(AGREEMENT_ID)
+      assertThat(viewName("goal_vw", goal.id)).isEqualTo("Goal Creator")
+      assertThat(viewName("step_vw", goal.steps.single().id)).isEqualTo("Step Creator")
+      assertThat(viewName("free_text_vw", goal.freeTexts.single().id)).isEqualTo("Note Creator")
+      assertThat(viewName("plan_agreement_vw", agreement.id)).isEqualTo("Agreement Creator")
+      assertViewSource("goal_vw", goal.id, "goal.creator", "HMPPS_AUTH")
+      assertViewSource("goal_vw", goal.id, "goal.updater", "NOT_SPECIFIED", prefix = "updated")
+      assertViewSource("step_vw", goal.steps.single().id, "12345", "OASYS")
+      assertViewSource("free_text_vw", goal.freeTexts.single().id, "note.creator", "HMPPS_AUTH")
       assertViewSource("free_text_vw", agreement.freeTexts.single().id, "agreement.creator", "FUTURE_IDENTITY_PROVIDER")
-      assertViewSource("plan_agreement_vw", AGREEMENT_ID, "agreement.creator", "FUTURE_IDENTITY_PROVIDER")
+      assertViewSource("plan_agreement_vw", agreement.id, "agreement.creator", "FUTURE_IDENTITY_PROVIDER")
 
-      jdbcTemplate.update("UPDATE goal SET created_by_user_name = NULL WHERE id = ?", GOAL_ID)
-      assertThat(viewName("goal_vw", GOAL_ID)).isNull()
+      jdbcTemplate.update("UPDATE goal SET created_by_user_name = NULL WHERE id = ?", goal.id)
+      assertThat(viewName("goal_vw", goal.id)).isNull()
     }
   }
 
@@ -198,7 +202,7 @@ class SentencePlanSyncIntegrationTest : IntegrationTestBase() {
     assertThat(plan.identifiers.single().value).isEqualTo("X000001")
     assertThat(plan.goals).hasSize(1)
     val goal = plan.goals.single()
-    assertThat(goal.id).isEqualTo(REWRITE_GOAL_ID)
+    assertThat(goal.sourceItemId).isEqualTo(REWRITE_GOAL_ID)
     assertThat(goal.areaOfNeed).isEqualTo(CriminogenicNeed.EMPLOYMENT_AND_EDUCATION)
     assertThat(goal.status).isEqualTo(GoalStatus.FUTURE)
     assertThat(goal.steps).isEmpty()
@@ -211,7 +215,7 @@ class SentencePlanSyncIntegrationTest : IntegrationTestBase() {
     assertThat(goal.updatedByAuthSource).isNull()
     assertThat(plan.agreements).hasSize(1)
     val agreement = plan.agreements.single()
-    assertThat(agreement.id).isEqualTo(REWRITE_AGREEMENT_ID)
+    assertThat(agreement.sourceItemId).isEqualTo(REWRITE_AGREEMENT_ID)
     assertThat(agreement.status).isEqualTo(PlanStatus.AGREED)
     assertThat(agreement.createdByUserId).isEqualTo(AGREEMENT_CREATOR)
     assertThat(agreement.createdByUserName).isEqualTo("Rewrite Agreement Creator")
@@ -220,9 +224,9 @@ class SentencePlanSyncIntegrationTest : IntegrationTestBase() {
     assertThat(agreement.freeTexts.single().createdByUserName).isEqualTo("Rewrite Agreement Creator")
     assertThat(agreement.freeTexts.single().createdBySourceUserId).isEqualTo("refreshed.agreement.creator")
     assertThat(agreement.freeTexts.single().createdByAuthSource).isEqualTo("HMPPS_AUTH")
-    assertViewSource("goal_vw", REWRITE_GOAL_ID, "refreshed.goal.creator", "OASYS")
-    assertViewSource("goal_vw", REWRITE_GOAL_ID, null, null, prefix = "updated")
-    assertViewSource("plan_agreement_vw", REWRITE_AGREEMENT_ID, "refreshed.agreement.creator", "HMPPS_AUTH")
+    assertViewSource("goal_vw", goal.id, "refreshed.goal.creator", "OASYS")
+    assertViewSource("goal_vw", goal.id, null, null, prefix = "updated")
+    assertViewSource("plan_agreement_vw", agreement.id, "refreshed.agreement.creator", "HMPPS_AUTH")
   }
 
   @Test

@@ -123,8 +123,7 @@ class AapApiClient(
   }
 
   fun queryAt(assessmentUuid: UUID, asOf: LocalDateTime): AssessmentVersionQueryResult? {
-    // Truncate to ms and pad 999us mirrors the aap-ui's logic on the historic plan view.
-    val effective = asOf.truncatedTo(ChronoUnit.MILLIS).plus(999, ChronoUnit.MICROS)
+    val effective = historicQueryTimestamp(asOf)
     log.info("Querying AAP for assessment {} as of {} (effective {})", assessmentUuid, asOf, effective)
     return try {
       executeQuery<AssessmentVersionQueryResult>(
@@ -191,3 +190,6 @@ class AapApiClient(
     private val INGEST_USER = UserDetails(id = "view-api-ingest", name = "View API Snapshot Ingest")
   }
 }
+
+// Match the end of the millisecond used by AAP UI's historic plan view.
+internal fun historicQueryTimestamp(asOf: LocalDateTime): LocalDateTime = asOf.truncatedTo(ChronoUnit.MILLIS).plus(999, ChronoUnit.MICROS)
