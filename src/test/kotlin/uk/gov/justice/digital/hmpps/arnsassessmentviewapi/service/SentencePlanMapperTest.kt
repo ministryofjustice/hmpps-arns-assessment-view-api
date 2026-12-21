@@ -188,6 +188,7 @@ class SentencePlanMapperTest {
       existing.agreements.add(
         PlanAgreementEntity(
           id = UUID.randomUUID(),
+          sourceItemId = UUID.randomUUID(),
           sentencePlan = existing,
           status = PlanStatus.DRAFT,
           createdByUserId = UUID.randomUUID(),
@@ -610,7 +611,7 @@ class SentencePlanMapperTest {
 
       // THEN only the valid goal is kept and goalOrder reflects its index in the source list
       assertThat(plan.goals).hasSize(1)
-      assertThat(plan.goals.single().id).isEqualTo(keptUuid)
+      assertThat(plan.goals.single().sourceItemId).isEqualTo(keptUuid)
       assertThat(plan.goals.single().goalOrder).isEqualTo(1)
     }
 
@@ -715,7 +716,7 @@ class SentencePlanMapperTest {
       val plan = mapper.toEntity(source, association(), existing = null, authorship = authorshipFor(source))
 
       // THEN each goal carries its index as goalOrder
-      assertThat(plan.goals.map { it.id to it.goalOrder })
+      assertThat(plan.goals.map { it.sourceItemId to it.goalOrder })
         .containsExactly(firstUuid to 0, secondUuid to 1)
     }
 

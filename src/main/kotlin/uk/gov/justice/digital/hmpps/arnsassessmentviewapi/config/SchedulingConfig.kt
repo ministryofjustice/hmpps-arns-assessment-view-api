@@ -2,6 +2,7 @@ package uk.gov.justice.digital.hmpps.arnsassessmentviewapi.config
 
 import org.slf4j.LoggerFactory
 import org.springframework.context.annotation.Configuration
+import org.springframework.context.annotation.Profile
 import org.springframework.scheduling.annotation.SchedulingConfigurer
 import org.springframework.scheduling.config.ScheduledTaskRegistrar
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.service.SentencePlanSyncService
@@ -9,6 +10,7 @@ import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.service.export.SanExpo
 import java.time.Duration
 
 @Configuration
+@Profile("!snapshot-repair")
 class SchedulingConfig(
   private val appProperties: AppProperties,
   private val sentencePlanSyncService: SentencePlanSyncService,
