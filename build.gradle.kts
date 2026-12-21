@@ -1,5 +1,5 @@
 plugins {
-  id("uk.gov.justice.hmpps.gradle-spring-boot") version "11.1.5"
+  id("uk.gov.justice.hmpps.gradle-spring-boot") version "11.1.6"
   kotlin("plugin.spring") version "2.5.0"
   kotlin("plugin.jpa") version "2.5.0"
   id("org.jetbrains.kotlinx.kover") version "0.9.11"
@@ -21,7 +21,7 @@ configurations.named("e2eTestImplementation") {
 
 dependencies {
   implementation("uk.gov.justice.service.hmpps:hmpps-kotlin-spring-boot-starter:3.1.0")
-  implementation("uk.gov.justice.service.hmpps:hmpps-sqs-spring-boot-starter:7.6.0")
+  implementation("uk.gov.justice.service.hmpps:hmpps-sqs-spring-boot-starter:7.7.0")
   implementation("org.springframework.boot:spring-boot-starter-webflux")
   implementation("org.springframework.boot:spring-boot-starter-webclient")
   implementation("org.springdoc:springdoc-openapi-starter-webmvc-ui:3.3.0")
