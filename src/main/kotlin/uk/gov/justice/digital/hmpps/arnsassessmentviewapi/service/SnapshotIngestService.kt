@@ -4,6 +4,8 @@ import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Service
 import org.springframework.transaction.support.TransactionTemplate
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.client.AapApiClient
+import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.client.historicQueryTimestamp
+import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.entity.SentencePlanEntity
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.messaging.CoordinatorEvent
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.messaging.DeleteFlagUpdatePayload
 import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.messaging.VersionPayload
@@ -50,36 +52,46 @@ class SnapshotIngestService(
       return
     }
 
-    val assessment = aapApiClient.queryAt(envelope.entityUuid, payload.incrementedAt) ?: run {
-      log.warn("AAP returned no assessment for {} @ {}; skipping", envelope.entityUuid, payload.incrementedAt)
+    val contentAsOf = if (payload.oasysEvent.usesVersionCutoff()) versionCutoff(payload.version) else payload.incrementedAt
+    val assessment = aapApiClient.queryAt(envelope.entityUuid, contentAsOf) ?: run {
+      log.warn("AAP returned no assessment for {} @ {}; skipping", envelope.entityUuid, contentAsOf)
       return
     }
 
-    val authorship = timelineAuthorshipFetcher.fetchIfNeeded(assessment)
+    val authorship = timelineAuthorshipFetcher.fetchIfNeeded(assessment, historicQueryTimestamp(contentAsOf))
 
-    transactionTemplate.execute {
-      // Re-read inside the transaction: `existing` was loaded by a session that has since closed,
-      // so clearing its lazy collections would throw. Mirrors SentencePlanSyncService.upsert.
-      val managed = sentencePlanRepository.findByIdAndVersion(envelope.entityUuid, payload.version).orElse(null)
-      if (managed != null) {
-        managed.identifiers.clear()
-        managed.agreements.clear()
-        managed.goals.clear()
-
-        // Flushing after clear() keeps the unique constraint on (sentence_plan_id, type, value) from tripping.
-        sentencePlanRepository.saveAndFlush(managed)
+    val written = transactionTemplate.execute {
+      // Another event can win while AAP is being queried.
+      val managed = sentencePlanRepository.lockByIdAndVersion(envelope.entityUuid, payload.version)
+      if (managed != null && managed.updatedAt >= incomingAsOf) {
+        if (managed.updatedAt == incomingAsOf) {
+          managed.oasysPk = payload.association.oasysAssessmentPk
+          managed.regionCode = payload.association.regionPrisonCode
+        }
+        return@execute false
       }
+      if (managed != null) clearChildren(managed)
       val entity = mapper.toEntity(assessment, payload, managed, authorship)
       sentencePlanRepository.save(entity)
+      true
     }
 
     log.info(
       "{} snapshot for {}@{} (oasysEvent={})",
-      if (existing == null) "Inserted" else "Replaced",
+      if (written == true) "Stored" else "Skipped content write for",
       envelope.entityUuid,
       payload.version,
       payload.oasysEvent,
     )
+  }
+
+  private fun clearChildren(snapshot: SentencePlanEntity) {
+    snapshot.identifiers.clear()
+    snapshot.agreements.clear()
+    snapshot.goals.clear()
+
+    // Delete old children before inserting replacements with the same keys.
+    sentencePlanRepository.saveAndFlush(snapshot)
   }
 
   fun applyDeleteFlagUpdate(envelope: CoordinatorEvent, payload: DeleteFlagUpdatePayload) {
