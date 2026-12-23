@@ -13,7 +13,6 @@ import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doThrow
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.inOrder
-import org.mockito.kotlin.isNull
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
@@ -390,7 +389,7 @@ class SentencePlanSyncServiceTest {
       val assoc = defaultAssociation()
       whenever(aapApiClient.queryModifiedSince(any(), any(), anyOrNull(), any())).thenReturn(page(listOf(source)))
       whenever(coordinatorApiClient.getLatestAssociationDetails(any())).thenReturn(mapOf(uuid to assoc))
-      whenever(timelineAuthorshipFetcher.fetchIfNeeded(any(), isNull()))
+      whenever(timelineAuthorshipFetcher.fetchIfNeeded(any()))
         .thenReturn(mapOf(agreementUuid to ItemAuthorship(agreementCreator, null)))
 
       // WHEN the service syncs

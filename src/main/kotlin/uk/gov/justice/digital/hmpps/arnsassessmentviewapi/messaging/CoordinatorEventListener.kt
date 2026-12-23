@@ -15,7 +15,7 @@ import uk.gov.justice.digital.hmpps.arnsassessmentviewapi.service.SnapshotIngest
  * `app.coordinator-event-listener.enabled` so it stays opt-in per environment.
  */
 @Component
-@Profile("coordinator-queue & !snapshot-repair")
+@Profile("coordinator-queue")
 @ConditionalOnProperty("app.coordinator-event-listener.enabled", havingValue = "true")
 class CoordinatorEventListener(
   private val objectMapper: ObjectMapper,
