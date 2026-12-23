@@ -1,0 +1,15 @@
+server:
+  address: 127.0.0.1
+  port: 0
+
+spring:
+  flyway:
+    enabled: false
+
+snapshot-repair:
+  fingerprint-key: ${SNAPSHOT_REPAIR_FINGERPRINT_KEY:}
+
+logging:
+  level:
+    org.hibernate.orm.jdbc.error: "OFF"
+    org.hibernate.engine.jdbc.spi.SqlExceptionHelper: "OFF"
