@@ -1,5 +1,5 @@
 plugins {
-  id("uk.gov.justice.hmpps.gradle-spring-boot") version "11.1.6"
+  id("uk.gov.justice.hmpps.gradle-spring-boot") version "11.1.7"
   kotlin("plugin.spring") version "2.5.0"
   kotlin("plugin.jpa") version "2.5.0"
   id("org.jetbrains.kotlinx.kover") version "0.9.11"
@@ -24,7 +24,7 @@ dependencies {
   implementation("uk.gov.justice.service.hmpps:hmpps-sqs-spring-boot-starter:7.7.0")
   implementation("org.springframework.boot:spring-boot-starter-webflux")
   implementation("org.springframework.boot:spring-boot-starter-webclient")
-  implementation("org.springdoc:springdoc-openapi-starter-webmvc-ui:3.3.0")
+  implementation("org.springdoc:springdoc-openapi-starter-webmvc-ui:3.3.1")
   // Force a newer swagger-ui webjar than the one bundled by springdoc-openapi 3.2.0 (5.34.0),
   // which pulls in a vulnerable DOMPurify (<3.4.17, CVE-2026-116802). Remove once springdoc
   // releases a version that bundles swagger-ui >= 5.35.0.
